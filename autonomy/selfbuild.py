@@ -3,6 +3,7 @@
 import argparse
 import ast
 import base64
+import datetime
 import hashlib
 import json
 import os
@@ -13,7 +14,8 @@ import urllib.parse
 import urllib.request
 import urllib.error
 
-from run import ROOT, MAX_SOURCE, NoRedirect, request_review, replacement, test_source
+from run import ROOT, MAX_SOURCE, NoRedirect, replacement, test_source
+from direct_review import review
 
 REPO = "Lukesworld/Newman-Agent-Terminal"
 PREFIX = "nat-selfbuild/"
@@ -125,17 +127,56 @@ def plan():
     save(state)
     print(f"Self-selected task #{number}; public nat.py only.")
 
-def propose():
+def utc_day():
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+def reserve():
     state = load()
     if state["status"] != "ready":
+        return
+    if main_sha() != state["commit"] or local_sha() != state["commit"]:
+        raise ValueError("Stale task")
+    number = state["issue"]
+    issue = api("GET",f"/issues/{number}")
+    if not trusted_issue(issue,state["fingerprint"]) or issue.get("state") != "open":
+        raise ValueError("Task changed")
+    day = utc_day()
+    # This workflow's global concurrency group serializes all attempts. A permanent
+    # task marker prevents repeat spending even when the provider or runner fails.
+    comments = pages(f"/issues/{number}/comments")
+    attempted = any(c.get("user",{}).get("login")==BOT and
+                    (c.get("body") or "").startswith("<!-- nat-attempt-v1 -->") for c in comments)
+    budget_title = "NAT inference reservation: "+day
+    reserved = any("pull_request" not in i and i.get("user",{}).get("login")==BOT and
+                   i.get("title")==budget_title and
+                   (i.get("body") or "").startswith("<!-- nat-budget-v1 -->")
+                   for i in pages("/issues?state=all"))
+    if attempted or reserved:
+        state["status"]="skip"
+        save(state)
+        print("Previous task attempt or UTC daily reservation exists; no inference.")
+        return
+    ledger = api("POST","/issues",{"title":budget_title,
+        "body":"<!-- nat-budget-v1 -->\nOne call reserved before execution. Never refund or retry automatically."})
+    api("PATCH",f"/issues/{ledger['number']}",{"state":"closed"})
+    api("POST",f"/issues/{number}/comments",{"body":"<!-- nat-attempt-v1 -->\nReserved "+day+". No automatic retry, even after failure."})
+    state.update(status="reserved",day=day)
+    save(state)
+    print("One UTC daily inference slot reserved.")
+
+def propose():
+    state = load()
+    if state["status"] != "reserved":
         return
     source = source_now()
     if digest(source) != state["fingerprint"] or local_sha() != state["commit"]:
         raise ValueError("Source changed")
     smoke = (ROOT/"autonomy/smoke.py").read_text(encoding="utf-8")
     baseline = test_source(source, smoke)
-    # Only one request, using the existing atomic daily reservation. No direct API fallback.
-    obj = request_review(source, baseline)
+    if utc_day() != state['day']:
+        raise ValueError('UTC reservation expired; no inference')
+    # No Worker fallback, no retry; the repository ledger controls this workflow.
+    obj = review(source, baseline, task_for(source))
     candidate = replacement(source, obj)
     if candidate is None:
         if not baseline:
@@ -189,14 +230,14 @@ def publish():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage",choices=["plan","propose","publish"])
+    parser.add_argument("stage",choices=["plan","reserve","propose","publish"])
     args = parser.parse_args()
     if (os.environ.get("GITHUB_REPOSITORY") != REPO or
         os.environ.get("GITHUB_REF") != "refs/heads/main" or
         os.environ.get("GITHUB_RUN_ATTEMPT") != "1"):
         parser.error("Trusted main first-attempt workflow required")
     try:
-        {"plan":plan,"propose":propose,"publish":publish}[args.stage]()
+        {"plan":plan,"reserve":reserve,"propose":propose,"publish":publish}[args.stage]()
         return 0
     except Exception as exc:
         # Never emit credentials, candidate contents or raw provider responses.
