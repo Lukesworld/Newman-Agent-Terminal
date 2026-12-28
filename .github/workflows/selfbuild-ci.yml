@@ -1,0 +1,22 @@
+name: NAT selfbuild verification
+on:
+  push:
+    branches: [nat-public-ai-loop]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -B autonomy/test_selfbuild.py
+          python3 -B autonomy/test_direct_review.py
+          python3 -B autonomy/test_policy.py
+          python3 -B autonomy/run.py --self-test
+          node --test autonomy/edge.test.mjs
