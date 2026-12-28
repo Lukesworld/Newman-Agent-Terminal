@@ -1,0 +1,37 @@
+{
+  "main_module": "edge.mjs",
+  "compatibility_date": "2026-12-28",
+  "bindings": [
+    {
+      "name": "AI",
+      "type": "ai"
+    },
+    {
+      "name": "BUDGET",
+      "type": "durable_object_namespace",
+      "class_name": "DailyBudget"
+    },
+    {
+      "name": "FREE_TIER_CONFIRMED",
+      "type": "plain_text",
+      "text": "false"
+    }
+  ],
+  "migrations": {
+    "new_tag": "v1",
+    "new_sqlite_classes": [
+      "DailyBudget"
+    ]
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true
+    },
+    "redact_query_string": true
+  }
+}

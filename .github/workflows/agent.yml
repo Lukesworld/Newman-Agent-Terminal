@@ -18,6 +18,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    # This workflow accepts private objectives and uploads audit artifacts.
+    # Public repository visibility must never expose either.
+    if: ${{ github.repository == 'Lukesworld/Newman-Agent-Terminal' && github.ref_type == 'branch' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && github.event.repository.private == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
