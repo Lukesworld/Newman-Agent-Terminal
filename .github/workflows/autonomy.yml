@@ -1,0 +1,32 @@
+name: NAT autonomous maintenance
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nat-autonomous-maintenance
+  cancel-in-progress: false
+jobs:
+  maintenance:
+    if: ${{ vars.NAT_AUTONOMY_ENABLED == 'true' && vars.NAT_ZERO_SPEND_CONFIRMED == 'true' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check policy and prepare sandbox
+        run: |
+          python3 autonomy/run.py --self-test
+          docker pull python:3.12-slim
+      - name: Deterministic maintenance
+        if: ${{ vars.NAT_AUTONOMY_AI_ENABLED != 'true' }}
+        run: python3 autonomy/run.py
+      - name: Bounded AI maintenance
+        if: ${{ vars.NAT_AUTONOMY_AI_ENABLED == 'true' }}
+        env:
+          AUTONOMY_URL: ${{ secrets.AUTONOMY_URL }}
+          AUTONOMY_TOKEN: ${{ secrets.AUTONOMY_TOKEN }}
+        run: python3 autonomy/run.py --ai
