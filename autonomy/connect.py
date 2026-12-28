@@ -6,20 +6,23 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from urllib.parse import urlsplit
 from inference_probe import direct
 from direct_review import URL
 
 REPO="Lukesworld/Newman-Agent-Terminal"
 def gh(*args, input=None):
-    return subprocess.run(["gh",*args],input=input,text=True,check=True,stdout=subprocess.PIPE).stdout.strip()
+    env={k:v for k,v in os.environ.items() if k not in ("NAT_TOKEN","NAT_CF_AI_TOKEN","AUTONOMY_TOKEN")}
+    return subprocess.run(["gh",*args],input=input,text=True,check=True,stdout=subprocess.PIPE,env=env).stdout.strip()
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--confirm-free",action="store_true",help="Confirm Workers Free and remaining shared quota, no paid Copilot or GitHub overage")
     p.add_argument("--enable-pr-creation",action="store_true",help="Allow GitHub Actions to create PRs; setting also permits approvals, which NAT never performs")
     p.add_argument("--activate",action="store_true",help="Enable scheduled self-build after owner merges its PR")
+    p.add_argument("--run-now",action="store_true",help="Dispatch the first self-build cycle after activation")
     a=p.parse_args()
+    if a.run_now and not a.activate:
+        p.error("--run-now requires --activate")
     if not a.confirm_free:
         p.error("Verify both services' free billing and remaining quota first")
     try:
@@ -50,7 +53,10 @@ def main():
         result=direct()
         print(json.dumps(result))
         gh("secret","set","NAT_CF_AI_TOKEN","-R",REPO,input=token)
-        print("Dedicated AI credential stored in GitHub Actions; value not displayed.")
+        names=json.loads(gh("secret","list","-R",REPO,"--json","name"))
+        if not any(n.get("name")=="NAT_CF_AI_TOKEN" for n in names):
+            raise ValueError("GitHub secret metadata not found")
+        print("Dedicated AI credential stored and verified in GitHub Actions; value not displayed.")
         if a.activate:
             # Selfbuild is enabled last; all other gates must be present before any inference.
             for key,value in [("NAT_PUBLIC_AI_REVIEW_ENABLED","false"),("NAT_CF_FREE_CONFIRMED","true"),
@@ -59,6 +65,9 @@ def main():
                 ("NAT_SELFBUILD_ENABLED","true")]:
                 gh("variable","set",key,"-b",value,"-R",REPO)
             print("Scheduled self-build enabled. First remote inference remains unverified.")
+            if a.run_now:
+                gh("workflow","run","selfbuild.yml","--ref","main","-R",REPO)
+                print("Dispatched first remote engineering cycle.")
         else:
             print("Credential installed; self-build activation not requested.")
         return 0
