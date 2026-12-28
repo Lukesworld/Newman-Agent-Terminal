@@ -1,0 +1,51 @@
+name: NAT self-directed engineering
+on:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nat-public-ai-review
+  cancel-in-progress: false
+jobs:
+  selfbuild:
+    if: ${{ github.repository == 'Lukesworld/Newman-Agent-Terminal' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && toJSON(github.event.repository.private) == 'false' && github.run_attempt == 1 && vars.NAT_AUTONOMY_ENABLED == 'true' && vars.NAT_ZERO_SPEND_CONFIRMED == 'true' && vars.NAT_CF_FREE_CONFIRMED == 'true' && vars.NAT_PUBLIC_AI_TESTED == 'true' && vars.NAT_PUBLIC_SOURCE_APPROVED == 'true' && vars.NAT_SELFBUILD_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify trusted control code
+        run: |
+          python3 -B autonomy/test_selfbuild.py
+          python3 -B autonomy/run.py --self-test
+          python3 -B autonomy/test_policy.py
+          node --test autonomy/edge.test.mjs
+      - name: Discover and deduplicate own task
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B autonomy/selfbuild.py plan
+      - name: Evaluate task readiness
+        id: ready
+        run: |
+          python3 -c 'import json,os,pathlib; s=json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"nat-selfbuild-state.json").read_text()); print("ready="+("true" if s["status"]=="ready" else "false"))' >> "$GITHUB_OUTPUT"
+      - name: Prepare isolated sandbox
+        if: steps.ready.outputs.ready == 'true'
+        run: docker --host=unix:///var/run/docker.sock pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+      - name: Propose and test one improvement
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          AUTONOMY_URL: ${{ secrets.AUTONOMY_URL }}
+          AUTONOMY_TOKEN: ${{ secrets.AUTONOMY_TOKEN }}
+        run: python3 -B autonomy/selfbuild.py propose
+      - name: Publish isolated draft or close completed task
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B autonomy/selfbuild.py publish
