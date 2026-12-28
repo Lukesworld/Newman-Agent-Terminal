@@ -1,0 +1,49 @@
+name: NAT one-shot deterministic regression proof
+on:
+  push:
+    branches:
+      - nat-ci-proof-20261229
+    paths:
+      - '.github/workflows/autonomy-ci-proof.yml'
+permissions:
+  contents: read
+concurrency:
+  group: nat-one-shot-proof-20261229
+  cancel-in-progress: false
+jobs:
+  proof:
+    if: ${{ github.event.before == 'f029fff668ef7df63181dc612df155585f23d5d6' && github.run_attempt == 1 && github.event.deleted == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact tested source
+        run: |
+          test "$(git rev-parse HEAD^)" = "f029fff668ef7df63181dc612df155585f23d5d6"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/autonomy-ci-proof.yml"
+      - name: Policy and mocked edge regression
+        run: |
+          python3 autonomy/run.py --self-test
+          python3 -B autonomy/test_policy.py
+          node --test autonomy/edge.test.mjs
+      - name: Pull pinned image and run real Docker regression
+        run: |
+          docker --host=unix:///var/run/docker.sock pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+          python3 -B autonomy/run.py
+          python3 -B - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "autonomy")
+          import run
+          source=Path("nat.py").read_text()
+          smoke=Path("autonomy/smoke.py").read_text()
+          positive=run.replacement(source, {"old":"def clean(s):","new":"def clean(s):  # deterministic fixture","reason":"unchanged behavior"})
+          negative=run.replacement(source, {"old":"def clean(s):","new":"def clean(s):\n    return ''","reason":"intentional regression fixture"})
+          assert run.test_source(positive, smoke), "Positive candidate should pass real isolated smoke"
+          print("Real Docker positive candidate: PASS")
+          assert not run.test_source(negative, smoke), "Negative candidate should fail real isolated smoke"
+          print("Real Docker negative candidate: REJECTED as expected")
+          PY
