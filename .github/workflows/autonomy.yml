@@ -14,18 +14,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Check policy and prepare sandbox
         run: |
           python3 autonomy/run.py --self-test
-          docker pull python:3.12-slim
+          node --test autonomy/edge.test.mjs
+          python3 -B autonomy/test_policy.py
+          docker --host=unix:///var/run/docker.sock pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
       - name: Deterministic maintenance
-        if: ${{ vars.NAT_AUTONOMY_AI_ENABLED != 'true' }}
+        if: ${{ github.event_name != 'schedule' || vars.NAT_AUTONOMY_AI_ENABLED != 'true' || vars.NAT_SOURCE_UPLOAD_APPROVED != 'true' }}
         run: python3 autonomy/run.py
       - name: Bounded AI maintenance
-        if: ${{ vars.NAT_AUTONOMY_AI_ENABLED == 'true' }}
+        if: ${{ github.event_name == 'schedule' && vars.NAT_AUTONOMY_AI_ENABLED == 'true' && vars.NAT_SOURCE_UPLOAD_APPROVED == 'true' }}
         env:
           AUTONOMY_URL: ${{ secrets.AUTONOMY_URL }}
           AUTONOMY_TOKEN: ${{ secrets.AUTONOMY_TOKEN }}
