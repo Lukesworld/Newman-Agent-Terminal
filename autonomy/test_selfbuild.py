@@ -80,5 +80,27 @@ class SelfBuildTests(unittest.TestCase):
             self.assertTrue(calls[4][2]["draft"])
             self.assertEqual(calls[4][2]["base"],"main")
 
+    def test_reservation_refuses_previous_attempt(self):
+        s.save({"status":"ready","fingerprint":self.fp,"commit":self.commit,"issue":7})
+        comment={"user":{"login":s.BOT},"body":"<!-- nat-attempt-v1 -->"}
+        with patch.object(s,"api",return_value=self.issue()) as api,patch.object(s,"pages",side_effect=[[comment],[]]):
+            s.reserve()
+            self.assertEqual(s.load()["status"],"skip")
+            self.assertEqual(api.call_count,1)
+
+    def test_daily_reservation_precedes_inference(self):
+        s.save({"status":"ready","fingerprint":self.fp,"commit":self.commit,"issue":7})
+        with patch.object(s,"utc_day",return_value="2026-12-29"),patch.object(s,"pages",side_effect=[[],[]]),patch.object(s,"api",side_effect=[self.issue(),{"number":9},{},{}]) as api:
+            s.reserve()
+            self.assertEqual(s.load()["status"],"reserved")
+            self.assertEqual(api.call_args_list[1].args[2]["title"],"NAT inference reservation: 2026-12-29")
+            self.assertEqual(api.call_args_list[3].args[:2],("POST","/issues/7/comments"))
+
+    def test_propose_skips_without_reservation(self):
+        s.save({"status":"ready"})
+        with patch.object(s,"review") as model:
+            s.propose()
+            model.assert_not_called()
+
 if __name__=="__main__":
     unittest.main()
