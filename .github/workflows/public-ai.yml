@@ -1,0 +1,46 @@
+name: NAT public AI review
+on:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Synthetic integration test or public-source-only review
+        default: synthetic
+        options:
+          - synthetic
+          - review
+permissions:
+  contents: read
+concurrency:
+  group: nat-public-ai-review
+  cancel-in-progress: false
+jobs:
+  inference:
+    if: ${{ github.repository == 'Lukesworld/Newman-Agent-Terminal' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && toJSON(github.event.repository.private) == 'false' && github.run_attempt == 1 && vars.NAT_AUTONOMY_ENABLED == 'true' && vars.NAT_ZERO_SPEND_CONFIRMED == 'true' && vars.NAT_CF_FREE_CONFIRMED == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'synthetic') || (vars.NAT_PUBLIC_AI_TESTED == 'true' && vars.NAT_PUBLIC_AI_REVIEW_ENABLED == 'true' && vars.NAT_PUBLIC_SOURCE_APPROVED == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Synthetic integration proof
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'synthetic' }}
+        env:
+          AUTONOMY_URL: ${{ secrets.AUTONOMY_URL }}
+          AUTONOMY_TOKEN: ${{ secrets.AUTONOMY_TOKEN }}
+        run: python3 -B autonomy/inference_probe.py --edge --free-confirmed
+      - name: Prepare repository test sandbox
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'review' }}
+        run: |
+          python3 autonomy/run.py --self-test
+          node --test autonomy/edge.test.mjs
+          python3 -B autonomy/test_policy.py
+          docker --host=unix:///var/run/docker.sock pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+      - name: Public-source-only AI maintenance
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'review' }}
+        env:
+          AUTONOMY_URL: ${{ secrets.AUTONOMY_URL }}
+          AUTONOMY_TOKEN: ${{ secrets.AUTONOMY_TOKEN }}
+        run: python3 autonomy/run.py --ai
