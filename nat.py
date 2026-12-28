@@ -58,6 +58,7 @@ def infer(url, token, model, messages):
 def safe_path(root, name):
     if not isinstance(name,str) or len(name)>500: raise ValueError('Invalid path')
     p=pathlib.Path(name)
+    if p == pathlib.Path('.'): return root
     if p.is_absolute() or any(x=='..' or x.startswith('.') for x in p.parts): raise ValueError('Hidden, absolute and parent paths blocked')
     target=root
     for part in p.parts:
