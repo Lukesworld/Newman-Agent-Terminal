@@ -1,7 +1,5 @@
 name: NAT public AI review
 on:
-  schedule:
-    - cron: '43 1 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -18,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   inference:
-    if: ${{ github.repository == 'Lukesworld/Newman-Agent-Terminal' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && toJSON(github.event.repository.private) == 'false' && github.run_attempt == 1 && vars.NAT_AUTONOMY_ENABLED == 'true' && vars.NAT_ZERO_SPEND_CONFIRMED == 'true' && vars.NAT_CF_FREE_CONFIRMED == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'synthetic') || (vars.NAT_PUBLIC_AI_TESTED == 'true' && vars.NAT_PUBLIC_AI_REVIEW_ENABLED == 'true' && vars.NAT_PUBLIC_SOURCE_APPROVED == 'true')) }}
+    if: ${{ github.repository == 'Lukesworld/Newman-Agent-Terminal' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && toJSON(github.event.repository.private) == 'false' && github.run_attempt == 1 && vars.NAT_SELFBUILD_ENABLED != 'true' && vars.NAT_AUTONOMY_ENABLED == 'true' && vars.NAT_ZERO_SPEND_CONFIRMED == 'true' && vars.NAT_CF_FREE_CONFIRMED == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'synthetic') || (vars.NAT_PUBLIC_AI_TESTED == 'true' && vars.NAT_PUBLIC_AI_REVIEW_ENABLED == 'true' && vars.NAT_PUBLIC_SOURCE_APPROVED == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
