@@ -104,7 +104,7 @@ def report(lines):
     if dest:
         with open(dest,"a",encoding="utf-8") as f:
             f.write(summary)
-        print("Maintenance details recorded in the private run summary.")
+        print("Maintenance details recorded in the Actions run summary.")
     else:
         # Do not emit control characters sent in a proposal to the terminal.
         print("".join(c for c in summary if c.isprintable() or c in "\n\t"))

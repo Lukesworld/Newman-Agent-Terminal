@@ -4,7 +4,10 @@ import edge, {DailyBudget} from "./edge.mjs";
 
 const token = "fixture-token-not-a-real-secret-123456";
 const proposal = {old:"x=1", new:"x=2", reason:"fixture"};
-function fixture(result={choices:[{message:{content:JSON.stringify(proposal)}}]}) {
+function chat(content=JSON.stringify(proposal),finish_reason="stop",completion_tokens=54,extra={}) {
+  return {choices:[{finish_reason,message:{role:"assistant",content,...extra}}],usage:{completion_tokens}};
+}
+function fixture(result=chat()) {
   let calls=0, reserved;
   let pending=Promise.resolve();
   const storage={
@@ -23,7 +26,12 @@ function fixture(result={choices:[{message:{content:JSON.stringify(proposal)}}]}
     AI:{run:async(model,params)=>{
       calls++;
       assert.equal(model,"@cf/openai/gpt-oss-20b");
-      assert.equal(params.max_tokens,1024);
+      assert.equal(params.max_tokens,2048);
+      assert.equal(params.reasoning_effort,"low");
+      assert.deepEqual(params.response_format,{type:"json_schema",json_schema:{
+        type:"object",properties:{old:{type:"string"},new:{type:"string"},reason:{type:"string"}},
+        required:["old","new","reason"],additionalProperties:false
+      }});
       assert.equal(params.stream,false);
       assert.equal(params.tools,undefined);
       if(result instanceof Error) throw result;
@@ -69,14 +77,14 @@ test("upstream error consumes slot and never retries",async()=>{
   assert.equal(x.calls(),1);
 });
 test("malformed model response rejected, no raw provider data",async()=>{
-  const x=fixture({choices:[{message:{content:JSON.stringify({...proposal,command:"bad"})}}]});
+  const x=fixture(chat(JSON.stringify({...proposal,command:"bad"})));
   const r=await x.review();
   assert.equal(r.status,503);
   assert.equal(JSON.stringify(await r.json()).includes("command"),false);
   assert.equal(x.calls(),1);
 });
 test("past UTC day resets but future timestamp fails closed",async()=>{
-  const x=fixture({response:JSON.stringify(proposal)});
+  const x=fixture({response:proposal});
   x.setLast("2000-01-01");
   assert.equal((await x.review()).status,200);
   x.setLast("9999-01-01");
@@ -90,4 +98,41 @@ test("budget failure or false grant blocks model",async()=>{
   x.env.BUDGET.get=()=>({fetch:async()=>Response.json({granted:false})});
   assert.equal((await x.review()).status,503);
   assert.equal(x.calls(),0);
+});
+
+test("truncated or ambiguous chat completions fail closed and consume reservation",async()=>{
+  const rejected=[
+    chat(JSON.stringify(proposal),"length",2048),
+    chat(JSON.stringify(proposal),"stop",2048),
+    chat(JSON.stringify(proposal),"stop",2049),
+    chat("", "stop",54),
+    chat(JSON.stringify(proposal),null,54),
+    chat(JSON.stringify(proposal),"tool_calls",54,{tool_calls:[{function:{name:"ignored"}}]}),
+    chat(JSON.stringify(proposal),"stop",54,{refusal:"fixture"}),
+    chat(JSON.stringify(proposal),"stop",54,{tool_calls:[{function:{name:"ignored"}}]}),
+    {choices:[{message:{role:"assistant",content:JSON.stringify(proposal)}}]},
+    {choices:[...chat().choices,...chat().choices]},
+    {...chat(),status:"incomplete"},
+    {...chat(),incomplete_details:{reason:"max_output_tokens"}},
+    {...chat(),response:proposal},
+    {response:proposal,finish_reason:"length"},
+    {response:proposal,usage:{completion_tokens:2048}},
+    {response:JSON.stringify(proposal)},
+  ];
+  for (const result of rejected) {
+    const x=fixture(result);
+    const r=await x.review();
+    assert.equal(r.status,503);
+    assert.deepEqual(await r.json(),{error:"inference unavailable; no retry until next UTC day"});
+    assert.equal((await x.review()).status,429);
+    assert.equal(x.calls(),1);
+  }
+});
+test("strict JSON mode rejects fences and preserves only documented object output",async()=>{
+  const fenced=fixture(chat("\x60\x60\x60json\n"+JSON.stringify(proposal)+"\n\x60\x60\x60"));
+  assert.equal((await fenced.review()).status,503);
+  const object=fixture({response:proposal});
+  assert.deepEqual(await (await object.review()).json(),{proposal});
+  const chatResult=fixture({...chat(),reasoning_content:"not returned"});
+  assert.deepEqual(await (await chatResult.review()).json(),{proposal});
 });
