@@ -1,0 +1,51 @@
+name: NAT agent build
+on:
+  workflow_dispatch:
+    inputs:
+      objective:
+        description: Objective for isolated agent
+        required: true
+        type: string
+      steps:
+        description: Maximum AI actions (1-40)
+        required: false
+        default: '12'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: nat-agent
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare isolated workspace
+        run: |
+          mkdir -p "$RUNNER_TEMP/nat-workspace" "$RUNNER_TEMP/nat-logs"
+          docker pull python:3.12-slim
+      - name: Run bounded agent
+        env:
+          NAT_URL: ${{ secrets.NAT_URL }}
+          NAT_TOKEN: ${{ secrets.NAT_TOKEN }}
+          NAT_OBJECTIVE: ${{ inputs.objective }}
+          NAT_STEPS: ${{ inputs.steps }}
+        run: |
+          python3 -u nat.py --mode docker --steps "$NAT_STEPS" \
+            --workspace "$RUNNER_TEMP/nat-workspace" \
+            --log-dir "$RUNNER_TEMP/nat-logs" -- "$NAT_OBJECTIVE"
+      - name: Collect safe output
+        if: always()
+        run: python3 collect_output.py
+      - name: Save output and audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nat-workspace-and-audit
+          path: ${{ runner.temp }}/nat-artifact
+          if-no-files-found: warn
+          retention-days: 7
