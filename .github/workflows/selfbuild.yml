@@ -2,6 +2,7 @@ name: NAT self-directed engineering
 on:
   schedule:
     - cron: '43 1 * * *'
+    - cron: '43 13 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,11 +39,15 @@ jobs:
       - name: Prepare isolated sandbox
         if: steps.ready.outputs.ready == 'true'
         run: docker --host=unix:///var/run/docker.sock pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+      - name: Reserve one inference attempt
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B autonomy/selfbuild.py reserve
       - name: Propose and test one improvement
         if: steps.ready.outputs.ready == 'true'
         env:
-          AUTONOMY_URL: ${{ secrets.AUTONOMY_URL }}
-          AUTONOMY_TOKEN: ${{ secrets.AUTONOMY_TOKEN }}
+          NAT_CF_AI_TOKEN: ${{ secrets.NAT_CF_AI_TOKEN }}
         run: python3 -B autonomy/selfbuild.py propose
       - name: Publish isolated draft or close completed task
         if: steps.ready.outputs.ready == 'true'
