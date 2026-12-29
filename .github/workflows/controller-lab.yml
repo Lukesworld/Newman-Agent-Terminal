@@ -87,6 +87,8 @@ jobs:
           python3 -B autonomy/test_publisher_races.py > "$RUNNER_TEMP/nat-adversarial/publisher-races.txt"
           python3 -B autonomy/runtime_cycle.py --base-file "$RUNNER_TEMP/nat-publication-base.py" --receipt "$RUNNER_TEMP/nat-handoff/publication.json" > "$RUNNER_TEMP/nat-adversarial/runtime-cycle.json"
           python3 -I -B autonomy/recovery_ci.py --base-file "$RUNNER_TEMP/nat-publication-base.py" > "$RUNNER_TEMP/nat-adversarial/recovery.json"
+          python3 -I -B autonomy/test_work_order.py
+          python3 -I -B autonomy/work_order_ci.py --base-file "$RUNNER_TEMP/nat-publication-base.py" > "$RUNNER_TEMP/nat-adversarial/work-order.json"
           cat "$RUNNER_TEMP/nat-adversarial/runtime-cycle.json" "$RUNNER_TEMP/nat-adversarial/recovery.json"
           cat "$RUNNER_TEMP/nat-adversarial/publisher-races.txt"
           cp autonomy/RECIPROCAL_REVIEW.json "$RUNNER_TEMP/nat-adversarial/reciprocal-review.json"
@@ -103,6 +105,7 @@ jobs:
               "publisher_evidence_sha256": hashlib.sha256(publisher.read_bytes()).hexdigest(),
               "peer_runtime_sha256": hashlib.sha256((out / "peer-runtime.json").read_bytes()).hexdigest(),
               "recovery_sha256": hashlib.sha256((out / "recovery.json").read_bytes()).hexdigest(),
+              "work_order_sha256": hashlib.sha256((out / "work-order.json").read_bytes()).hexdigest(),
               "runtime_cycle_sha256": hashlib.sha256((out / "runtime-cycle.json").read_bytes()).hexdigest(),
               "publisher_race_evidence_sha256": hashlib.sha256((out / "publisher-races.txt").read_bytes()).hexdigest(),
               "reciprocal_review_sha256": hashlib.sha256((out / "reciprocal-review.json").read_bytes()).hexdigest(),
@@ -123,6 +126,7 @@ jobs:
             ${{ runner.temp }}/nat-adversarial/publisher-races.txt
             ${{ runner.temp }}/nat-adversarial/runtime-cycle.json
             ${{ runner.temp }}/nat-adversarial/recovery.json
+            ${{ runner.temp }}/nat-adversarial/work-order.json
             ${{ runner.temp }}/nat-adversarial/peer-runtime.json
             ${{ runner.temp }}/nat-adversarial/review.json
             ${{ runner.temp }}/nat-adversarial/reciprocal-review.json
