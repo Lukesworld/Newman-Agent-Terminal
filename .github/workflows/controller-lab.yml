@@ -1,0 +1,63 @@
+name: NAT controller engineering lab
+on:
+  push:
+    branches: [nat-controller-lab-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nat-controller-engineering-lab
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: ${{ github.repository == 'Lukesworld/Newman-Agent-Terminal' && github.ref == 'refs/heads/nat-controller-lab-v2' && github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify trusted controller and inference policies
+        run: |
+          python3 -B autonomy/test_selfbuild.py
+          python3 -B autonomy/test_direct_review.py
+          python3 -B autonomy/test_policy.py
+          python3 -B autonomy/run.py --self-test
+          node --test autonomy/edge.test.mjs
+      - name: Compile source without executing it
+        run: |
+          python3 -m compileall -q nat.py autonomy
+      - name: Run isolated baseline smoke tests
+        run: |
+          docker --host=unix:///var/run/docker.sock pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+          python3 -B autonomy/run.py
+      - name: Report controller architecture and regression targets
+        run: |
+          python3 - <<'PY'
+          import ast
+          import pathlib
+          import os
+          root = pathlib.Path('.')
+          controller = ast.parse((root / 'autonomy/selfbuild.py').read_text())
+          agent = ast.parse((root / 'nat.py').read_text())
+          functions = {n.name: n for n in controller.body if isinstance(n, ast.FunctionDef)}
+          inference = next(n for n in agent.body if isinstance(n, ast.FunctionDef) and n.name == 'infer')
+          def calls(node, name):
+              return sum(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name for n in ast.walk(node))
+          pending = calls(functions['plan'], 'our_pr') + sum(isinstance(n, ast.Name) and n.id == 'our_pr' for n in ast.walk(functions['plan']))
+          checks_completion = any(isinstance(n, ast.Constant) and n.value == 'finish_reason' for n in ast.walk(inference))
+          rows = [
+              '# Controller engineering lab',
+              '',
+              'Baseline diagnostics; findings are not repairs.',
+              '',
+              f'- Pending PR gate detected: {bool(pending)}',
+              f'- Agent inference completion check detected: {checks_completion}',
+              f'- Controller functions: {len(functions)}',
+              '- No inference calls, secret injection, branch writes or deployments by this lab.',
+              '- Next acceptance test: reject truncated inference responses and prove branch publication cannot modify main.',
+          ]
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('\n'.join(rows) + '\n')
+          print('\n'.join(rows))
+          PY
