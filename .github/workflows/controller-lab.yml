@@ -28,6 +28,7 @@ jobs:
         id: policy
         run: |
           python3 -B autonomy/test_selfbuild.py
+          python3 -B autonomy/test_nat_runtime_guards.py
           python3 -B autonomy/test_review_contract.py
           python3 -B autonomy/test_milestone2_selection.py
           python3 -B autonomy/review_contract.py --record autonomy/RECIPROCAL_REVIEW.json --parent "$(git rev-parse HEAD^)"
