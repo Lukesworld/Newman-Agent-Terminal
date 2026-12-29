@@ -23,11 +23,19 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Verify trusted controller and inference policies
         id: policy
         run: |
           python3 -B autonomy/test_selfbuild.py
+          python3 -B autonomy/test_review_contract.py
+          python3 -B autonomy/review_contract.py --record autonomy/RECIPROCAL_REVIEW.json --parent "$(git rev-parse HEAD^)"
+          mkdir -p "$RUNNER_TEMP/nat-adversarial"
+          python3 -B autonomy/review_contract.py --record autonomy/RECIPROCAL_REVIEW.json --parent "$(git rev-parse HEAD^)" --verify-remote > "$RUNNER_TEMP/nat-adversarial/contract.json"
+          cat "$RUNNER_TEMP/nat-adversarial/contract.json"
           python3 -B autonomy/publisher_preflight.py --self-test
+          python3 -B autonomy/test_publisher_rehearsal.py
+          python3 -B autonomy/test_adversarial_parser_probe.py
           python3 -B autonomy/test_publication_gate.py
           python3 -B autonomy/test_verify_publication_artifact.py
           python3 -B autonomy/test_direct_review.py
@@ -64,6 +72,45 @@ jobs:
           git show "$BASE_COMMIT:nat.py" > "$RUNNER_TEMP/nat-publication-base.py"
           mkdir -p "$RUNNER_TEMP/nat-handoff"
           python3 -B autonomy/publication_gate.py --verify --base-file "$RUNNER_TEMP/nat-publication-base.py" --base-commit "$BASE_COMMIT" --main-commit "$MAIN_COMMIT" --output "$RUNNER_TEMP/nat-handoff/publication.json"
+      - name: Independently falsify parser and server publication claims
+        id: adversarial
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nat-adversarial"
+          python3 -B autonomy/adversarial_parser_probe.py --base-file nat.py > "$RUNNER_TEMP/nat-adversarial/parser.json"
+          python3 -B autonomy/publisher_rehearsal.py --rehearse > "$RUNNER_TEMP/nat-adversarial/publisher.json"
+          cp autonomy/RECIPROCAL_REVIEW.json "$RUNNER_TEMP/nat-adversarial/reciprocal-review.json"
+          cat "$RUNNER_TEMP/nat-adversarial/parser.json" "$RUNNER_TEMP/nat-adversarial/publisher.json"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nat-adversarial"
+          parser, publisher = (out / f for f in ("parser.json", "publisher.json"))
+          packet = {
+              "schema": "nat-adversarial-review-v1", "repository": os.environ["GITHUB_REPOSITORY"],
+              "commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "parser_evidence_sha256": hashlib.sha256(parser.read_bytes()).hexdigest(),
+              "publisher_evidence_sha256": hashlib.sha256(publisher.read_bytes()).hexdigest(),
+              "reciprocal_review_sha256": hashlib.sha256((out / "reciprocal-review.json").read_bytes()).hexdigest(),
+              "review_contract_sha256": hashlib.sha256((out / "contract.json").read_bytes()).hexdigest(),
+              "verdict": "qualified", "priority": "server-enforced publication before another isolated parser repair",
+              "remote_write_authorized": False,
+          }
+          (out / "review.json").write_text(json.dumps(packet, sort_keys=True) + "\n")
+          PY
+      - name: Publish separate adversarial review evidence
+        if: ${{ steps.adversarial.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nat-adversarial-review-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/nat-adversarial/parser.json
+            ${{ runner.temp }}/nat-adversarial/publisher.json
+            ${{ runner.temp }}/nat-adversarial/review.json
+            ${{ runner.temp }}/nat-adversarial/reciprocal-review.json
+            ${{ runner.temp }}/nat-adversarial/contract.json
+          if-no-files-found: error
+          retention-days: 3
       - name: Report controller architecture and regression targets
         id: report
         env:
@@ -91,7 +138,8 @@ jobs:
               f'- Pending PR gate detected: {bool(pending)}',
               f'- Agent inference completion check detected: {checks_completion}',
               f'- Controller functions: {len(functions)}',
-              '- No inference calls, secret injection, remote branch writes or deployments by this lab.',
+              '- No inference calls, candidate secret injection, GitHub branch writes or deployments by this lab.',
+              '- Adversarial parser and disposable server-hook evidence is a separate precondition of this report; a successful readiness audit is not publication authority.',
               '- Inert fixed-branch acceptance proof runs separately, with exact reviewed bytes and disposable local Git lease rehearsal; no remote publication is authorized.',
           ]
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:

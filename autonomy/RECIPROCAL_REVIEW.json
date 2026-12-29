@@ -1,0 +1,19 @@
+{
+  "schema": "nat-reciprocal-review-v1",
+  "parent_commit": "6acadb14eaf22da60dc97d7682b016753d399ffb",
+  "reviewer": "dot",
+  "counterpart": "chatgpt",
+  "previous_verified": {
+    "commit": "6acadb14eaf22da60dc97d7682b016753d399ffb",
+    "run_id": "52433096774",
+    "artifact_id": "18108780002",
+    "archive_sha256": "f59406a83064dba7c28cbe2ff2dd7aeabe1979092ba4f13aac5c9fe512eb5987"
+  },
+  "verdict": "qualified",
+  "claim_challenged": "Third parser repair rejects nonstandard constants, but does not establish strict JSON or safe autonomous publication. A successful readiness audit is not publication authority.",
+  "falsification_method": "Test exact second and third source hashes in separate positive-exit Docker containers across 13 malformed inputs and actual NAT audit emission; exercise a real disposable Git receive-pack hook with unauthorized ref/path/lease/stop attacks.",
+  "evidence": "Latest handoff and separate readiness artifact independently checksum-verified. Readiness: all three branch protection flags false; zero active rulesets. Local 4 parser-policy and 5 receive-pack tests passed; actual local Git hook denied 16 and permitted exactly one. Runtime parser counts must be verified in shared CI before treated as observations.",
+  "priority_comparison": "Third parser repair is useful safety groundwork, but moving from owner-mediated publication to server-enforced trust is the current critical path. Prefer demonstrable server-side ref enforcement over a fourth isolated parser patch. Continue strict parsing in parallel only if it addresses reproduced consequences.",
+  "next_challenge": "Prove an independently protected GitHub publisher identity restricted to autonomous-development and unable to update main or trusted lab policy; attest applicable rules, bypass actors, stop timing and immutable verifier provenance. If blocked by owner permissions, do not activate; design an owner-approved branch-scoped path or repair the demonstrated overflow and ambiguous outer envelope without permission expansion.",
+  "limitations": "Disposable hook runs same local UID and protects receive-pack protocol, not a hostile filesystem actor; GitHub custom hooks/server restrictions and atomic stop are unverified. Adversarial fixtures do not establish real exploitation or all parser defects. Reviewer label is not cryptographic identity; review record cannot grant publication authority."
+}
