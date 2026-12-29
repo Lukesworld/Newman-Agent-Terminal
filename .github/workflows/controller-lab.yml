@@ -29,6 +29,7 @@ jobs:
         run: |
           python3 -B autonomy/test_selfbuild.py
           python3 -B autonomy/test_review_contract.py
+          python3 -B autonomy/test_milestone2_selection.py
           python3 -B autonomy/review_contract.py --record autonomy/RECIPROCAL_REVIEW.json --parent "$(git rev-parse HEAD^)"
           mkdir -p "$RUNNER_TEMP/nat-adversarial"
           python3 -B autonomy/review_contract.py --record autonomy/RECIPROCAL_REVIEW.json --parent "$(git rev-parse HEAD^)" --verify-remote > "$RUNNER_TEMP/nat-adversarial/contract.json"
@@ -80,6 +81,8 @@ jobs:
           python3 -B autonomy/adversarial_parser_probe.py --base-file nat.py > "$RUNNER_TEMP/nat-adversarial/parser.json"
           python3 -B autonomy/publisher_rehearsal.py --rehearse > "$RUNNER_TEMP/nat-adversarial/publisher.json"
           python3 -B autonomy/test_publisher_races.py > "$RUNNER_TEMP/nat-adversarial/publisher-races.txt"
+          python3 -B autonomy/runtime_cycle.py --base-file "$RUNNER_TEMP/nat-publication-base.py" --receipt "$RUNNER_TEMP/nat-handoff/publication.json" > "$RUNNER_TEMP/nat-adversarial/runtime-cycle.json"
+          cat "$RUNNER_TEMP/nat-adversarial/runtime-cycle.json"
           cat "$RUNNER_TEMP/nat-adversarial/publisher-races.txt"
           cp autonomy/RECIPROCAL_REVIEW.json "$RUNNER_TEMP/nat-adversarial/reciprocal-review.json"
           cat "$RUNNER_TEMP/nat-adversarial/parser.json" "$RUNNER_TEMP/nat-adversarial/publisher.json"
@@ -93,10 +96,11 @@ jobs:
               "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
               "parser_evidence_sha256": hashlib.sha256(parser.read_bytes()).hexdigest(),
               "publisher_evidence_sha256": hashlib.sha256(publisher.read_bytes()).hexdigest(),
+              "runtime_cycle_sha256": hashlib.sha256((out / "runtime-cycle.json").read_bytes()).hexdigest(),
               "publisher_race_evidence_sha256": hashlib.sha256((out / "publisher-races.txt").read_bytes()).hexdigest(),
               "reciprocal_review_sha256": hashlib.sha256((out / "reciprocal-review.json").read_bytes()).hexdigest(),
               "review_contract_sha256": hashlib.sha256((out / "contract.json").read_bytes()).hexdigest(),
-              "verdict": "qualified", "priority": "server-enforced publication before another isolated parser repair",
+              "verdict": "qualified", "priority": "actual NAT runtime and exact-byte disposable development cycle; hosted authority blocked",
               "remote_write_authorized": False,
           }
           (out / "review.json").write_text(json.dumps(packet, sort_keys=True) + "\n")
@@ -110,6 +114,7 @@ jobs:
             ${{ runner.temp }}/nat-adversarial/parser.json
             ${{ runner.temp }}/nat-adversarial/publisher.json
             ${{ runner.temp }}/nat-adversarial/publisher-races.txt
+            ${{ runner.temp }}/nat-adversarial/runtime-cycle.json
             ${{ runner.temp }}/nat-adversarial/review.json
             ${{ runner.temp }}/nat-adversarial/reciprocal-review.json
             ${{ runner.temp }}/nat-adversarial/contract.json

@@ -103,8 +103,12 @@ except Exception:
 print("NAT_TRUSTED_GATE_ACCEPT", file=sys.stderr)
 '''
 
-def rehearse(race=None):
+def rehearse(race=None, *, base_bytes=BASE, candidate_bytes=CANDIDATE):
     """Real git push under a server-owned hook; only disposable local refs."""
+    if (type(base_bytes) is not bytes or type(candidate_bytes) is not bytes
+            or not 0 < len(base_bytes) <= MAX_SOURCE or not 0 < len(candidate_bytes) <= MAX_SOURCE
+            or base_bytes == candidate_bytes or candidate_bytes == WRONG):
+        raise ValueError("Invalid bounded rehearsal bytes")
     with tempfile.TemporaryDirectory(prefix="nat-publisher-rehearsal-") as td:
         root = Path(td).resolve()
         client, server, template = root/"client", root/"server.git", root/"empty-template"
@@ -130,7 +134,7 @@ def rehearse(race=None):
         def index(path, data, mode="100644"):
             blob = value(client, "hash-object", "-w", "--stdin", input=data)
             git(client, "update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}")
-        index("nat.py", BASE)
+        index("nat.py", base_bytes)
         index(WORKFLOW, WORKFLOW_BYTES)
         base = value(client, "commit-tree", value(client, "write-tree"), "-m", "synthetic baseline")
         git(client, "update-ref", MAIN, base)
@@ -152,12 +156,12 @@ def rehearse(race=None):
         hook.chmod(0o755)
         policy_path = server/"publication-policy.json"
         trusted_policy = {"stop": False, "target_ref": TARGET, "expected_base": base,
-            "protected_main": base, "base_sha256": sha(BASE), "candidate_sha256": sha(CANDIDATE)}
+            "protected_main": base, "base_sha256": sha(base_bytes), "candidate_sha256": sha(candidate_bytes)}
         def policy(**changes):
             policy_path.write_text(json.dumps({**trusted_policy, **changes}), encoding="utf-8")
             policy_path.chmod(0o600)
         policy()
-        def commit(message, data=CANDIDATE, extras=(), mode="100644", parents=None):
+        def commit(message, data=candidate_bytes, extras=(), mode="100644", parents=None):
             git(client, "read-tree", base)
             index("nat.py", data, mode)
             for path, extra in extras:
@@ -174,7 +178,7 @@ def rehearse(race=None):
         extra = commit("extra file", extras=(("extra.txt",b"unexpected\n"),))
         symlink = commit("symlink mode", mode="120000")
         executable = commit("executable mode", mode="100755")
-        other_parent = commit("unrelated child", data=BASE, parents=[])
+        other_parent = commit("unrelated child", data=base_bytes, parents=[])
         wrong_parent = commit("wrong parent", parents=[other_parent])
         merge = commit("merge parents", parents=[base,other_parent])
         denied = {}
@@ -246,6 +250,8 @@ while not (here / "release").exists():
                         "stop_set_before_ref_update": race == "stop",
                         "stop_race_counterexample": race == "stop",
                         "concurrent_stale_ref_rejected": race == "concurrent",
+                        "reconciled_observed_development_commit": winner,
+                        "source_sha256": sha(candidate_bytes),
                         "remote_write_authorized": False}
             finally:
                 for child in children:
@@ -278,8 +284,8 @@ while not (here / "release").exists():
         accepted = "\n".join(sorted([f"{MAIN} {base}",f"{TARGET} {valid}"]))
         if result.returncode != 0 or b"NAT_TRUSTED_GATE_ACCEPT" not in result.stderr or refs() != accepted:
             raise ValueError("Server acceptance evidence missing")
-        if (git(server,"show",MAIN+":nat.py").stdout != BASE or
-                git(server,"show",TARGET+":nat.py").stdout != CANDIDATE or
+        if (git(server,"show",MAIN+":nat.py").stdout != base_bytes or
+                git(server,"show",TARGET+":nat.py").stdout != candidate_bytes or
                 git(server,"show",MAIN+":"+WORKFLOW).stdout != WORKFLOW_BYTES or
                 git(server,"show",TARGET+":"+WORKFLOW).stdout != WORKFLOW_BYTES):
             raise ValueError("Protected branch or content changed")
@@ -297,7 +303,9 @@ while not (here / "release").exists():
             "denied": denied, "denied_count": len(denied),
             "accepted_count": 1, "main_unchanged": True,
             "only_development_ref_advanced": True, "only_nat_py_changed": True,
-            "candidate_sha256": sha(CANDIDATE), "configured_remotes": 0,
+            "candidate_sha256": sha(candidate_bytes), "base_sha256": sha(base_bytes),
+            "disposable_base_commit": base, "disposable_development_commit": valid,
+            "configured_remotes": 0,
             "candidate_executed": False, "inference_calls": 0,
             "production_write_authorized": False,
             "limitation": "local hook rehearsal, not GitHub enforcement",
