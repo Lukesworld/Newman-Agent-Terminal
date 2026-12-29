@@ -42,6 +42,11 @@ DUP_NEW = (
 )
 SECOND_HASH = "bd4f5d00e7ce7ce8e0c6d0f5f7579f9196b7551228083920a0033595b6566bb8"
 
+SECOND_DEVELOPMENT = "f2bddf1ada47a0ceee89750ed224d331e3551ad1"
+THIRD_HASH = "097ee2c43258a0683f9d90199fde9bde310a11bcba14e34f61dba94ed376d163"
+CONSTANT_OLD = b"    out = json.loads(content, object_pairs_hook=unique_object)\n"
+CONSTANT_NEW = b"    def reject_constant(value):\n        raise ValueError('Nonstandard JSON constant in model action')\n    out = json.loads(content, object_pairs_hook=unique_object, parse_constant=reject_constant)\n"
+
 @dataclass(frozen=True)
 class Recipe:
     recipe_id: str
@@ -58,6 +63,9 @@ REGISTRY = MappingProxyType({
     "reject-duplicate-json-v1": Recipe(
         "reject-duplicate-json-v1", FIRST_DEVELOPMENT, FIRST_HASH, SECOND_HASH,
         ((DUP_OLD, DUP_NEW),), "duplicates"),
+    "reject-json-constants-v1": Recipe(
+        "reject-json-constants-v1", SECOND_DEVELOPMENT, SECOND_HASH, THIRD_HASH,
+        ((CONSTANT_OLD, CONSTANT_NEW),), "constants"),
 })
 
 def sha(data):
@@ -158,6 +166,25 @@ cases = [
     (wire('{"action":"finish","summary":"fixture","metadata":{"x":0,"x":1}}'), CONTROL),
 ]
 ''',
+    "constants": r'''
+# Verify all earlier guards continue to reject invalid replies.
+for inherited in (wire(json.dumps(EXPECTED), reason="length"),
+                  valid+b" "*(2_000_001-len(valid)),
+                  wire('{"action":"list","action":"finish","summary":"fixture"}'),
+                  wire('{"action":"finish","summary":"fixture","metadata":{"x":0,"x":1}}')):
+    try:
+        invoke(inherited)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("inherited inference guard regressed")
+cases = [
+    (wire('{"action":"finish","summary":"fixture","metadata":Infinity}'),
+     {**EXPECTED, "metadata":float("inf")}),
+    (wire('{"action":"finish","summary":"fixture","metadata":-Infinity}'),
+     {**EXPECTED, "metadata":float("-inf")}),
+]
+''',
 })
 EXPECT_BASELINE = r'''
 for raw, expected in cases:
@@ -205,7 +232,7 @@ def _exhausted_packet(*, base_commit, main_commit, controller_commit, run_id, ru
         "schema": SCHEMA, "status": "no-candidate", "repository": REPOSITORY,
         "target_ref": TARGET_REF, "base_commit": base_commit, "main_commit": main_commit,
         "controller_commit": controller_commit, "run_id": run_id, "run_attempt": run_attempt,
-        "recipe_id": None, "changed_paths": [], "base_sha256": SECOND_HASH,
+        "recipe_id": None, "changed_paths": [], "base_sha256": THIRD_HASH,
         "candidate_sha256": None,
         "proof": {"mode": "not-applicable", "reason": "reviewed registry exhausted"},
         "remote_write_authorized": False,
@@ -225,7 +252,7 @@ def _packet(recipe, *, base_commit, main_commit, controller_commit, run_id, run_
             "mode": "isolated-docker-positive-exits",
             "baseline_valid_controls": 2, "baseline_defects_reproduced": 2,
             "candidate_valid_controls": 2, "candidate_invalid_rejected": 2,
-            "inherited_invalid_rejected_each": 2 if recipe.probe == "duplicates" else 0,
+            "inherited_invalid_rejected_each": 2 if recipe.probe == "duplicates" else (4 if recipe.probe == "constants" else 0),
             "baseline_positive_exit": True, "candidate_positive_exit": True,
             "baseline_harness_sha256": sha(baseline_harness.encode()),
             "candidate_harness_sha256": sha(candidate_harness.encode()),
@@ -240,10 +267,10 @@ def verify(base, *, base_commit, main_commit, controller_commit, run_id,
     """Run both expected-outcome harnesses; only True is accepted."""
     # Only this exact terminal source has no further reviewed recipe.
     # Unknown bytes, explicit unknown recipe, or stale main still fail closed.
-    if recipe_id is None and type(base) is bytes and 0 < len(base) <= MAX_SOURCE and sha(base) == SECOND_HASH:
+    if recipe_id is None and type(base) is bytes and 0 < len(base) <= MAX_SOURCE and sha(base) == THIRD_HASH:
         _context_common(repository, target_ref, base_commit, main_commit,
                         controller_commit, run_id, run_attempt, changed_paths)
-        if base_commit in (PROTECTED_MAIN, FIRST_DEVELOPMENT):
+        if base_commit in (PROTECTED_MAIN, FIRST_DEVELOPMENT, SECOND_DEVELOPMENT):
             raise ValueError("Terminal source cannot claim an earlier reviewed commit")
         packet = _exhausted_packet(base_commit=base_commit, main_commit=main_commit,
             controller_commit=controller_commit, run_id=run_id, run_attempt=run_attempt)

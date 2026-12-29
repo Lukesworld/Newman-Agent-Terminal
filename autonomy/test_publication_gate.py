@@ -27,8 +27,11 @@ class PublicationTests(unittest.TestCase):
         next_source=g.derive(self.first)
         self.assertEqual(g.sha(next_source),g.SECOND_HASH)
         self.assertEqual(next_source,self.first.replace(g.DUP_OLD,g.DUP_NEW,1))
+        third = g.derive(next_source)
+        self.assertEqual(g.sha(third),g.THIRD_HASH)
+        self.assertEqual(third,next_source.replace(g.CONSTANT_OLD,g.CONSTANT_NEW,1))
         with self.assertRaises(ValueError):
-            g.derive(next_source)  # no automatic unknown third transition
+            g.derive(third)  # no unknown fourth transition
 
     def test_nonunique_or_unreviewed_input_rejected(self):
         for source in (self.first+b"\n", self.first+g.DUP_OLD, b"x"*20001, self.original+b"\n", "text"):
@@ -115,8 +118,22 @@ class PublicationTests(unittest.TestCase):
             source=candidate
         self.assertEqual(published,[self.first,g.derive(self.first)])
 
+    def test_third_recipe_binds_live_second_commit_and_preserves_guards(self):
+        base=g.derive(self.first)
+        with patch.object(g,"test_source",side_effect=[True,True]) as test:
+            receipt=g.verify(base,**self.args(g.SECOND_DEVELOPMENT))
+            self.assertEqual(receipt["recipe_id"],"reject-json-constants-v1")
+            self.assertEqual(receipt["proof"]["inherited_invalid_rejected_each"],4)
+            self.assertEqual(receipt["candidate_sha256"],g.THIRD_HASH)
+            self.assertIn("Infinity",test.call_args_list[0].args[1])
+            self.assertFalse(receipt["remote_write_authorized"])
+        with patch.object(g,"test_source") as test:
+            with self.assertRaises(ValueError):
+                g.verify(base,**self.args(g.FIRST_DEVELOPMENT))
+            test.assert_not_called()
+
     def test_known_terminal_is_distinct_no_candidate(self):
-        terminal=g.derive(self.first)
+        terminal=g.derive(g.derive(self.first))
         with patch.object(g,"test_source") as test:
             r=g.verify(terminal,**self.args("d"*40))
             self.assertEqual(r["status"],"no-candidate")
