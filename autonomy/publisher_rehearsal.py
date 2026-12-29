@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 TARGET = "refs/heads/autonomous-development"
 MAIN = "refs/heads/main"
@@ -102,7 +103,7 @@ except Exception:
 print("NAT_TRUSTED_GATE_ACCEPT", file=sys.stderr)
 '''
 
-def rehearse():
+def rehearse(race=None):
     """Real git push under a server-owned hook; only disposable local refs."""
     with tempfile.TemporaryDirectory(prefix="nat-publisher-rehearsal-") as td:
         root = Path(td).resolve()
@@ -189,6 +190,70 @@ def rehearse():
             if result.returncode == 0 or marker not in result.stderr or refs() != before:
                 raise ValueError("Server rejection evidence missing: "+case)
             denied[case] = reason
+        if race in ("stop", "concurrent"):
+            # Deterministic interleaving: run Todd's exact hook first, then hold
+            # successful receive-pack requests before the real ref transaction.
+            # The wrapper is fixture instrumentation, NOT a deployable hook.
+            original = hook.with_name("policy-gate")
+            hook.rename(original)
+            hook.write_text("""#!/usr/bin/env python3
+import os, pathlib, subprocess, sys, time
+here = pathlib.Path(__file__).resolve().parent
+result = subprocess.run([str(here / "policy-gate")], input=sys.stdin.buffer.read())
+if result.returncode:
+    sys.exit(result.returncode)
+(here / ("admitted-" + str(os.getpid()))).touch()
+deadline = time.monotonic() + 15
+while not (here / "release").exists():
+    if time.monotonic() > deadline:
+        sys.exit(1)
+    time.sleep(.01)
+""", encoding="utf-8")
+            hook.chmod(0o755)
+            children = []
+            ids = [valid] if race == "stop" else [valid, alternate]
+            try:
+                for oid in ids:
+                    children.append(subprocess.Popen(
+                        ["git", "-c", "protocol.file.allow=always", "push", "--porcelain",
+                         url, f"{oid}:{TARGET}"], cwd=client, env=env,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                deadline = time.monotonic() + 12
+                while len(list(hook.parent.glob("admitted-*"))) != len(ids):
+                    if time.monotonic() > deadline or any(c.poll() is not None for c in children):
+                        raise ValueError("Race did not reproduce intended interleaving")
+                    time.sleep(.01)
+                if refs() != initial:
+                    raise ValueError("Ref advanced before barrier")
+                if race == "stop":
+                    policy(stop=True)
+                (hook.parent / "release").touch()
+                results = [c.communicate(timeout=20) for c in children]
+                codes = [c.returncode for c in children]
+                if not all(b"NAT_TRUSTED_GATE_ACCEPT" in err for _, err in results):
+                    raise ValueError("Missing admission evidence")
+                if codes.count(0) != 1:
+                    raise ValueError("Expected exactly one actual ref transaction")
+                winner = ids[codes.index(0)]
+                if refs() != "\n".join(sorted([f"{MAIN} {base}", f"{TARGET} {winner}"])):
+                    raise ValueError("Unexpected race outcome")
+                if race == "concurrent":
+                    loser_error = results[1 - codes.index(0)][1]
+                    if b"cannot lock ref" not in loser_error or b"expected" not in loser_error:
+                        raise ValueError("No actual Git stale-ref rejection")
+                return {"case": race, "admitted_before_ref_update": len(ids),
+                        "successful_ref_updates": codes.count(0), "main_unchanged": True,
+                        "stop_set_before_ref_update": race == "stop",
+                        "stop_race_counterexample": race == "stop",
+                        "concurrent_stale_ref_rejected": race == "concurrent",
+                        "remote_write_authorized": False}
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                    child.communicate()
+        if race is not None:
+            raise ValueError("Unknown race fixture")
         deny("main", "fixed-ref-only", f"{valid}:{MAIN}")
         deny("other_branch", "fixed-ref-only", f"{valid}:refs/heads/other")
         deny("multi_ref", "one-ref-only", f"{valid}:{TARGET}", f"{valid}:refs/heads/other")

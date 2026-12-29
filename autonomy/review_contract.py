@@ -6,11 +6,15 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import urllib.request
 
 from publisher_preflight import NoRedirect
 
 SCHEMA = "nat-reciprocal-review-v1"
+RECOVERY_SCHEMA = "nat-reciprocal-recovery-v1"
+RECOVERY_PROOF_FIELDS = {"commit", "run_id"}
+MAX_ANCESTORS = 32
 REPO = "Lukesworld/Newman-Agent-Terminal"
 BRANCH = "nat-controller-lab-v2"
 WORKFLOW_ID = 472341849
@@ -53,7 +57,7 @@ def validate(raw, parent):
         raise ValueError("Invalid bounded record or parent")
     obj = json.loads(raw.decode("utf-8", "strict"), object_pairs_hook=_unique,
                      parse_constant=_constant)
-    if type(obj) is not dict or set(obj) != FIELDS or obj["schema"] != SCHEMA:
+    if type(obj) is not dict or set(obj) != FIELDS or obj["schema"] not in (SCHEMA, RECOVERY_SCHEMA):
         raise ValueError("Unexpected review schema or fields")
     if obj["parent_commit"] != parent:
         raise ValueError("Stale review parent")
@@ -64,16 +68,21 @@ def validate(raw, parent):
         raise ValueError("Invalid review verdict")
     if any(not _text(obj[field]) for field in TEXT_FIELDS):
         raise ValueError("Missing or invalid bounded review text")
+    if len({obj[field].strip() for field in TEXT_FIELDS}) != len(TEXT_FIELDS):
+        raise ValueError("Repeated review boilerplate")
     proof = obj["previous_verified"]
-    if (type(proof) is not dict or set(proof) != PROOF_FIELDS or not _hex(proof["commit"], 40)
-            or not _hex(proof["archive_sha256"], 64) or not _id(proof["run_id"]) or not _id(proof["artifact_id"])):
+    recovery = obj["schema"] == RECOVERY_SCHEMA
+    if (type(proof) is not dict or set(proof) != (RECOVERY_PROOF_FIELDS if recovery else PROOF_FIELDS)
+            or not _hex(proof["commit"], 40) or not _id(proof["run_id"])
+            or (not recovery and (not _hex(proof["archive_sha256"], 64) or not _id(proof["artifact_id"])))):
         raise ValueError("Invalid previous verification evidence")
     return obj
 
 
 def get(path):
     """Public exact-repository metadata only; no token or redirect."""
-    if re.fullmatch(r"/actions/(runs|artifacts)/[1-9][0-9]{0,19}", path) is None:
+    if (re.fullmatch(r"/actions/(runs|artifacts)/[1-9][0-9]{0,19}", path) is None
+            and re.fullmatch(r"/actions/runs/[1-9][0-9]{0,19}/artifacts\?per_page=100", path) is None):
         raise ValueError("Unexpected audit path")
     url = "https://api.github.com/repos/" + REPO + path
     request = urllib.request.Request(url, headers={
@@ -93,7 +102,7 @@ def verify_remote(record):
     Archive download and digest verification remain separate independent steps.
     """
     proof = record["previous_verified"]
-    run_id, artifact_id = int(proof["run_id"]), int(proof["artifact_id"])
+    run_id = int(proof["run_id"])
     run = get("/actions/runs/" + proof["run_id"])
     if (type(run) is not dict or type(run.get("id")) is not int or run["id"] != run_id
             or type(run.get("workflow_id")) is not int or run["workflow_id"] != WORKFLOW_ID
@@ -103,6 +112,9 @@ def verify_remote(record):
             or run.get("head_sha") != proof["commit"] or run.get("head_branch") != BRANCH
             or type(run.get("run_attempt")) is not int or run["run_attempt"] != 1):
         raise ValueError("Prior official run provenance mismatch")
+    if record["schema"] == RECOVERY_SCHEMA:
+        return verify_recovery(record)
+    artifact_id = int(proof["artifact_id"])
     artifact = get("/actions/artifacts/" + proof["artifact_id"])
     if type(artifact) is not dict:
         raise ValueError("Invalid prior artifact metadata")
@@ -116,6 +128,55 @@ def verify_remote(record):
         raise ValueError("Prior official artifact provenance mismatch")
     return {"run_id": proof["run_id"], "artifact_id": proof["artifact_id"], "commit": proof["commit"],
             "metadata_verified": True, "archive_bytes_verified": False}
+
+
+def verify_recovery(record):
+    """Recover coordination, never reconstruct or bless unavailable archive bytes.
+
+    A successful old run is only historical run metadata. No live handoff archive
+    may exist; a missing artifact might have been deleted, not necessarily expired.
+    Current full lab verification must still run, without write authority.
+    """
+    proof = record["previous_verified"]
+    listing = get("/actions/runs/" + proof["run_id"] + "/artifacts?per_page=100")
+    if type(listing) is not dict:
+        raise ValueError("Invalid recovery artifact list")
+    rows, total = listing.get("artifacts"), listing.get("total_count")
+    if type(rows) is not list or type(total) is not int or not 0 <= total == len(rows) <= 100:
+        raise ValueError("Incomplete recovery artifact list")
+    expected = "nat-engineering-handoff-" + proof["run_id"] + "-1"
+    matches = []
+    for row in rows:
+        if type(row) is not dict or type(row.get("name")) is not str:
+            raise ValueError("Invalid artifact row")
+        if row["name"] == expected:
+            matches.append(row)
+    if len(matches) > 1:
+        raise ValueError("Ambiguous prior artifact")
+    if matches:
+        row = matches[0]
+        linked = row.get("workflow_run")
+        if (row.get("expired") is not True or type(linked) is not dict
+                or type(linked.get("id")) is not int or linked["id"] != int(proof["run_id"])
+                or linked.get("head_sha") != proof["commit"] or linked.get("head_branch") != BRANCH):
+            raise ValueError("Live or mismatched prior artifact; recovery refused")
+    return {"run_id": proof["run_id"], "commit": proof["commit"],
+            "metadata_verified": True, "archive_bytes_verified": False,
+            "artifact_metadata_verified": False,
+            "evidence_mode": "fresh-revalidation-required",
+            "archive_state": "expired" if matches else "missing-not-proven-expired"}
+
+
+def verify_ancestry(record, parent):
+    # The exact parent is already checked against HEAD^ by the workflow. A
+    # bounded first-parent history supports recovery after failed lab commits.
+    history = subprocess.run(
+        ["git", "--no-replace-objects", "rev-list", "--first-parent",
+         "--max-count=" + str(MAX_ANCESTORS), parent],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+    ).stdout.decode("ascii").splitlines()
+    if not history or history[0] != parent or record["previous_verified"]["commit"] not in history:
+        raise ValueError("Prior verified run is not in bounded first-parent history")
 
 
 def _read(path):
@@ -141,17 +202,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         record = validate(_read(Path(args.record)), args.parent)
-        result = {"schema": SCHEMA, "parent_commit": args.parent, "reviewer_label": record["reviewer"],
+        result = {"schema": record["schema"], "parent_commit": args.parent, "reviewer_label": record["reviewer"],
                   "counterpart_label": record["counterpart"], "verdict": record["verdict"],
                   "record_valid": True, "reviewer_identity_verified": False,
                   "remote_write_authorized": False, "prior_metadata_verified": False}
         if args.verify_remote:
+            verify_ancestry(record, args.parent)
             proof = verify_remote(record)
             result["prior_metadata_verified"] = proof["metadata_verified"]
             result["prior_archive_bytes_verified"] = proof["archive_bytes_verified"]
+            result["prior_artifact_metadata_verified"] = proof.get("artifact_metadata_verified", True)
+            result["evidence_mode"] = proof.get("evidence_mode", "live-artifact-metadata")
+            if "archive_state" in proof:
+                result["archive_state"] = proof["archive_state"]
         print(json.dumps(result, sort_keys=True))
         return 0
-    except (ValueError, KeyError, OSError, TypeError, RecursionError) as exc:
+    except (ValueError, KeyError, OSError, TypeError, RecursionError, subprocess.SubprocessError) as exc:
         print("Reciprocal review rejected:", type(exc).__name__)
         return 1
 

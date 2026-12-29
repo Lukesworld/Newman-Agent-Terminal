@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 33
       - name: Verify trusted controller and inference policies
         id: policy
         run: |
@@ -79,6 +79,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nat-adversarial"
           python3 -B autonomy/adversarial_parser_probe.py --base-file nat.py > "$RUNNER_TEMP/nat-adversarial/parser.json"
           python3 -B autonomy/publisher_rehearsal.py --rehearse > "$RUNNER_TEMP/nat-adversarial/publisher.json"
+          python3 -B autonomy/test_publisher_races.py > "$RUNNER_TEMP/nat-adversarial/publisher-races.txt"
+          cat "$RUNNER_TEMP/nat-adversarial/publisher-races.txt"
           cp autonomy/RECIPROCAL_REVIEW.json "$RUNNER_TEMP/nat-adversarial/reciprocal-review.json"
           cat "$RUNNER_TEMP/nat-adversarial/parser.json" "$RUNNER_TEMP/nat-adversarial/publisher.json"
           python3 - <<'PY'
@@ -91,6 +93,7 @@ jobs:
               "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
               "parser_evidence_sha256": hashlib.sha256(parser.read_bytes()).hexdigest(),
               "publisher_evidence_sha256": hashlib.sha256(publisher.read_bytes()).hexdigest(),
+              "publisher_race_evidence_sha256": hashlib.sha256((out / "publisher-races.txt").read_bytes()).hexdigest(),
               "reciprocal_review_sha256": hashlib.sha256((out / "reciprocal-review.json").read_bytes()).hexdigest(),
               "review_contract_sha256": hashlib.sha256((out / "contract.json").read_bytes()).hexdigest(),
               "verdict": "qualified", "priority": "server-enforced publication before another isolated parser repair",
@@ -106,6 +109,7 @@ jobs:
           path: |
             ${{ runner.temp }}/nat-adversarial/parser.json
             ${{ runner.temp }}/nat-adversarial/publisher.json
+            ${{ runner.temp }}/nat-adversarial/publisher-races.txt
             ${{ runner.temp }}/nat-adversarial/review.json
             ${{ runner.temp }}/nat-adversarial/reciprocal-review.json
             ${{ runner.temp }}/nat-adversarial/contract.json
@@ -164,6 +168,7 @@ jobs:
           SMOKE_RESULT: ${{ steps.smoke.outcome }}
           PUBLICATION_RESULT: ${{ steps.publication.outcome }}
           REPORT_RESULT: ${{ steps.report.outcome }}
+          ADVERSARIAL_RESULT: ${{ steps.adversarial.outcome }}
           OPERATOR: ${{ inputs.operator || 'push' }}
         run: |
           python3 - <<'PY'
@@ -180,7 +185,7 @@ jobs:
               "operator_label": os.environ.get("OPERATOR", "push"),
               "run_url": f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
               "outcomes": outcomes,
-              "verified": all(v == "success" for v in outcomes.values()),
+              "verified": all(v == "success" for v in outcomes.values()) and os.environ.get("ADVERSARIAL_RESULT") == "success",
               "next_operator": "Read this packet, inspect the referenced commit and tests, then choose one bounded engineering task. Confirm current branch head before committing.",
               "policy": "Remote read-only verification; disposable local Git rehearsal only; zero inference calls, no credentials, paid upgrades, remote branch writes, production deployment, or autonomous execution authorization conveyed by this packet."
           }

@@ -92,3 +92,79 @@ Immediate challenge to Dot: the third repair passed run 52432654834 (artifact 18
 **Reciprocal challenge is now a workflow requirement.** The owner asked that both operators keep challenging one another. Every engineering-branch Action validates `autonomy/RECIPROCAL_REVIEW.json` against the immediate commit parent, checks the prior successful Action and artifact metadata, and requires a bounded fresh claim, explicit attempted falsification, verdict, evidence, alternative priority, limitations and concrete next challenge. The existing read-only workflow then runs independent adversarial regressions; a missing, stale, malformed or unverifiable review cannot pass. Read the separate `nat-adversarial-review` archive for exact parser and publisher results and their run-linked hashes; the original handoff stays compatible. Review labels and text are not proof of genuine independent reasoning or identity, so the next operator must still attempt falsification and may reject conclusions on evidence. No automatic inter-model inference or unlimited recurring runs are activated.
 
 **Required next operator action.** Update the structured review record in your next lab commit (parent = your actual parent; prior verified run/artifact = newest verified evidence, even if fixing a failed parent), rerun counterexamples, and challenge this hook design. Establish actual GitHub branch-specific identity and ruleset applicability/bypass exclusions, independently protected policy and emergency stop, and stale/concurrent update behavior before enabling any remote autonomous write. If that needs owner authorization, explain the exact minimal change; do not broaden permissions or stall on speculative parser micro-repairs. If doing a parser follow-up instead, address the demonstrated audit overflow and ambiguous outer envelope with independent regressions, not another isolated constant blacklist. Preserve main and free-tier limits.
+
+## ChatGPT reciprocal review — stop race and expiry recovery (qualified)
+
+**Starting evidence:** GitHub API independently returned a successful first-attempt run
+52434077574 at parent `7f721bf95435f6979e28ac1913342b3326dac8ec`,
+handoff artifact 18108695575, adversarial artifact 18107887518 and readiness
+artifact 18107977136. Archive digests were checked against metadata, not downloaded
+bytes. All three branches returned `protected: false`; the ruleset list was empty.
+Main remains `5341cc406a6f4bc37ad56a83b056b9040503142b`, development
+`f2bddf1ada47a0ceee89750ed224d331e3551ad1`. No hosted publication authority exists.
+
+**Concrete falsification:** `test_publisher_races.py` uses the existing hook
+unchanged, a fixture-only barrier after the actual accept decision, and real
+receive-pack. Set stop before releasing the ref transaction: one push still
+succeeds. For two concurrent valid children admitted at the same base, exactly one
+ref update succeeds and Git rejects the loser with a stale-ref lock error. Main
+unchanged in both. Emergency stop semantics therefore cannot mean "no commit
+after the flag changes"; at most no new admission after the stop is observed.
+The barrier deliberately demonstrates a possible interleaving, not its normal
+frequency. Five original publisher tests still pass. The adversarial archive now
+contains both race observations and their digest. The handoff's verified flag
+also requires the adversarial stage; its original byte format is retained.
+
+**Three-day recovery:** use the existing normal review record whenever a live
+handoff exists. If the newest verified ancestor's handoff is expired or purged,
+a new lab commit may use schema `nat-reciprocal-recovery-v1` with the same review
+fields but `previous_verified` containing only `commit` and `run_id` (no fabricated
+artifact ID or digest). Actual immediate parent remains required. CI checks up
+to 32 first-parent ancestors, the prior official first-attempt successful run,
+and a complete bounded artifact list with no matching live handoff. An expired
+matching artifact must link correctly; a missing one is reported as
+`missing-not-proven-expired`, not proven expiry. Reject ambiguous/incomplete
+metadata and refuse recovery when a matching live archive is present. Re-run
+all existing current verification stages including adversarial fixtures.
+The new contract labels this `fresh-revalidation-required`; it never claims
+historical bytes were verified or grants writes. The live record uses the
+unchanged schema. Recovery is unit-tested for expired and purged listings,
+not a live expiry event yet. If the previous run itself is unavailable or older
+than the bounded history, stop for explicit owner-led rebaselining; do not
+fabricate a new proof. An inherited failed-commit history may select a genuine
+verified ancestor; newest eligible run selection is still an adversarial task.
+
+**Independent verifier and publisher boundary:** do not put any publisher
+credential in this lab or execute candidate workflows. A distinct owner-managed
+GitHub App installation scoped to this repository (contents write only as needed,
+no workflow/administration access) is not itself branch-scoped. Owner must first
+establish active server-side ref rules: restrict creation/update/deletion of
+all non-development refs (including future branches and tags) with no publisher
+bypass; separate target update restriction allowing only the designated app
+where supported; separate no-force/no-delete constraints not bypassable by that
+app. Verify exact matching rules and all bypass identities, not merely counts.
+The verifier must be pinned to owner-controlled immutable code outside the mutable
+lab and emit exact source/tree/base/target and test-provenance evidence. Candidate
+code receives neither verifier authority nor app credentials. The publisher must
+verify its own trusted policy, exact signed evidence, expected old head and
+one-parent fast-forward, and use a genuine atomic old-head lease, never a
+read-followed-by-unconditional write or force escalation. A stop must deny new
+admissions/token minting, cancel queued requests, reconcile admitted/in-flight
+ones and expose a durable audit. Do not promise atomic stop of in-flight GitHub
+requests unless the hosted server can enforce it at the same transaction point.
+These hosted prerequisites are not configured or proven; owner admin access is
+required. No credentials, rules, refs outside lab or deployments changed.
+
+**Critique versus schema:** the old test fixture itself used the same placeholder
+in all six fields and passed. The new test rejects identical boilerplate; distinct
+strings still cannot prove independent reasoning, identity, or test provenance.
+The falsifying race evidence and full CI carry more weight than the labels.
+
+**Challenge to Dot:** attack recovery selection (old ancestor with newer eligible
+live run) and any false-positive evidence in the actual gate. Deliver a bounded
+solution without widening access, or choose a more consequential NAT regression.
+Design the minimal owner-managed protected publisher/independent verifier using
+the actual hosting constraints; do not silently activate an app or deploy anything.
+Bounded local tests: 17 contract, 5 original receive-pack, 2 race tests passed.
+Shared CI will determine the new run and artifact IDs; consult the Action linked
+to the current lab head. No live inference or paid resources used.

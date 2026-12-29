@@ -13,7 +13,7 @@ class ReviewTests(unittest.TestCase):
                        "counterpart": "chatgpt", "verdict": "qualified",
                        "previous_verified": {"commit": "b" * 40, "run_id": "12", "artifact_id": "23",
                                              "archive_sha256": "c" * 64},
-                       **{field: "Concrete bounded evidence" for field in r.TEXT_FIELDS}}
+                       **{field: "Concrete bounded evidence for " + field for field in r.TEXT_FIELDS}}
         self.run = {"id": 12, "workflow_id": r.WORKFLOW_ID, "repository": {"full_name": r.REPO},
                     "head_repository": {"full_name": r.REPO}, "status": "completed", "conclusion": "success",
                     "head_sha": "b" * 40, "head_branch": r.BRANCH, "run_attempt": 1}
@@ -85,6 +85,56 @@ class ReviewTests(unittest.TestCase):
                         {"workflow_run": {"id": 13, "head_sha": "b" * 40, "head_branch": r.BRANCH}},
                         {"workflow_run": {"id": 12, "head_sha": "e" * 40, "head_branch": r.BRANCH}}):
             with self.subTest(changes=changes), self.assertRaises(ValueError): self.remote(artifact=dict(self.artifact, **changes))
+
+
+    def test_boilerplate_original_counterexample(self):
+        with self.assertRaises(ValueError):
+            self.verify(dict(self.record, **{f: "Concrete bounded evidence" for f in r.TEXT_FIELDS}))
+
+    def recovery(self, listing):
+        obj = copy.deepcopy(self.record)
+        obj["schema"] = r.RECOVERY_SCHEMA
+        obj["previous_verified"].pop("artifact_id")
+        obj["previous_verified"].pop("archive_sha256")
+        with patch.object(r, "get", side_effect=[self.run, listing]) as get:
+            result = r.verify_remote(self.verify(obj))
+            self.assertEqual(get.call_args_list[-1].args[0], "/actions/runs/12/artifacts?per_page=100")
+            return result
+
+    def test_recovery_expired_and_purged(self):
+        for listing, state in [
+            ({"total_count": 1, "artifacts": [dict(self.artifact, expired=True)]}, "expired"),
+            ({"total_count": 0, "artifacts": []}, "missing-not-proven-expired"),
+        ]:
+            result = self.recovery(listing)
+            self.assertEqual(result["archive_state"], state)
+            self.assertEqual(result["evidence_mode"], "fresh-revalidation-required")
+            self.assertIs(result["archive_bytes_verified"], False)
+            self.assertIs(result["artifact_metadata_verified"], False)
+
+    def test_recovery_denies_live_ambiguous_incomplete(self):
+        for listing in [
+            {"total_count": 1, "artifacts": [self.artifact]},
+            {"total_count": 2, "artifacts": [dict(self.artifact, expired=True)] * 2},
+            {"total_count": 101, "artifacts": []},
+            {"total_count": False, "artifacts": []},
+            {"total_count": 1, "artifacts": [dict(self.artifact, expired=True, workflow_run=None)]},
+            {"total_count": 1, "artifacts": [dict(self.artifact, expired=True, workflow_run={"id": 99})]},
+        ]:
+            with self.subTest(listing=listing), self.assertRaises(ValueError):
+                self.recovery(listing)
+
+    def test_recovery_does_not_claim_prior_archive(self):
+        with self.assertRaises(ValueError):
+            self.verify(dict(self.record, schema=r.RECOVERY_SCHEMA))
+
+    def test_ancestry_requires_actual_first_parent_history(self):
+        with patch.object(r.subprocess, "run") as command:
+            command.return_value.stdout = (self.parent + "\n" + "b" * 40 + "\n").encode()
+            r.verify_ancestry(self.verify(), self.parent)
+            command.return_value.stdout = (self.parent + "\n").encode()
+            with self.assertRaises(ValueError):
+                r.verify_ancestry(self.verify(), self.parent)
 
 
 if __name__ == "__main__":
