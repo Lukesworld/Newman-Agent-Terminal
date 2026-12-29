@@ -15,6 +15,33 @@ Never claim tests passed unless observed. Commands run in the workspace. No netw
 def clean(s):
     return ''.join(c for c in str(s) if c in '\n\t' or (c.isprintable() and c not in '\x1b'))
 
+def audit_json(record, token=""):
+    """Serialize audit data without lossy Unicode sanitization or key collisions."""
+    line = json.dumps(record, ensure_ascii=True, separators=(",", ":"))
+    if token:
+        escaped = json.dumps(token, ensure_ascii=True)[1:-1]
+        line = line.replace(escaped, "[REDACTED]")
+    return line
+
+def finish_blocker(summary, history):
+    """Refuse success claims without a bounded summary and clean observed actions."""
+    if type(summary) is not str or not summary.strip() or len(summary.encode("utf-8")) > 2000:
+        return "Finish requires a non-empty bounded text summary"
+    if any(not c.isprintable() and c not in "\\n\\t" for c in summary):
+        return "Finish summary contains control characters"
+    if not history:
+        return "No observed action supports completion"
+    for item in history:
+        if type(item) is not dict or type(item.get("result")) is not dict:
+            return "Malformed action history"
+        result = item["result"]
+        if "denied" in result or "error" in result:
+            return "An action was denied or failed; completion cannot be claimed"
+        if result.get("timeout") is True or ("exit_code" in result and
+                (type(result["exit_code"]) is not int or result["exit_code"] != 0)):
+            return "A command did not complete successfully"
+    return None
+
 def cfg():
     d = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
     return (os.getenv('NAT_URL') or d.get('url'), os.getenv('NAT_TOKEN') or d.get('token'), os.getenv('NAT_MODEL') or d.get('model') or MODEL)
@@ -134,9 +161,9 @@ def main():
     log=logdir/(datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6]+'.jsonl')
     def redact(s): return clean(s).replace(token,'[REDACTED]')
     def emit(kind, payload):
-        line=redact(json.dumps({'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'event':kind,'data':payload},ensure_ascii=False))
+        line=audit_json({'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'event':kind,'data':payload}, token)
         fd=os.open(log,os.O_APPEND|os.O_CREAT|os.O_WRONLY,0o600)
-        with os.fdopen(fd,'a') as f: f.write(line+'\n')
+        with os.fdopen(fd,'a') as f: f.write(line+'\\n')
     print(f'NAT | {model} | {a.mode} | {root}\nAudit: {log}',flush=True); emit('start',{'objective':a.objective,'mode':a.mode})
     history=[]; failed=0
     for i in range(1,a.steps+1):
@@ -151,7 +178,14 @@ def main():
         except (RuntimeError,OSError) as e: print(redact(e),flush=True); emit('inference_error',str(e)); return 2
         kind=action.get('action'); summary=action.get('summary',''); print(f'[{kind}] {redact(summary)}',flush=True); emit('action',action)
         try:
-            if kind=='finish': emit('finish',summary); print('Agent reported completion; inspect files and tests.',flush=True); return 0
+            if kind=='finish':
+                blocked=finish_blocker(summary,history)
+                if blocked:
+                    emit('finish_denied',{'reason':blocked})
+                    print('Finish rejected:',blocked,flush=True)
+                    history.append({'action':{'action':'finish'},'result':{'denied':blocked}})
+                    continue
+                emit('finish',summary); print('Agent reported completion; inspect files and tests.',flush=True); return 0
             if kind=='exec':
                 print('$ '+redact(action.get('command','')),flush=True); result=run_cmd(action.get('command'),root,a.mode,a.image,redact)
             elif kind=='list':
