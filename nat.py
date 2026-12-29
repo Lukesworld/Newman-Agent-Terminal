@@ -40,14 +40,30 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def infer(url, token, model, messages):
     data = json.dumps({'model':model,'messages':messages,'max_tokens':4096,'stream':False}).encode()
     req = urllib.request.Request(url,data=data,headers={"User-Agent":"Newman-Agent-Terminal/0.1",'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+    import math
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj: raise ValueError('Duplicate JSON key in inference response')
+            obj[key] = value
+        return obj
+    def reject_constant(_):
+        raise ValueError('Nonstandard JSON constant in inference response')
+    def finite_float(number):
+        value = float(number)
+        if not math.isfinite(value): raise ValueError('Nonfinite JSON number in inference response')
+        return value
+    def strict_json(raw):
+        return json.loads(raw, object_pairs_hook=unique_object,
+                          parse_constant=reject_constant, parse_float=finite_float)
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=150) as r:
             raw = r.read(2_000_001)
             if len(raw)>2_000_000: raise ValueError('Inference response too large')
-            obj = json.loads(raw)
+            obj = strict_json(raw)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f'Inference HTTP {e.code}: '+clean(e.read(600).decode(errors='replace')).replace(token,'[REDACTED]')) from None
-    if not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):
+    if not isinstance(obj,dict) or ('success' in obj and obj['success'] is not True) or obj.get('error'):
         raise ValueError('Provider rejected inference')
     obj = obj.get('result',obj)
     if not isinstance(obj,dict): raise ValueError('Invalid inference envelope')
@@ -62,13 +78,7 @@ def infer(url, token, model, messages):
     content = content.strip()
     if content.startswith('```'):
         content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content, flags=re.I)
-    def unique_object(pairs):
-        obj = {}
-        for key, value in pairs:
-            if key in obj: raise ValueError('Duplicate JSON key in model action')
-            obj[key] = value
-        return obj
-    out = json.loads(content, object_pairs_hook=unique_object)
+    out = strict_json(content)
     if not isinstance(out,dict): raise ValueError('Model response is not an object')
     return out
 
