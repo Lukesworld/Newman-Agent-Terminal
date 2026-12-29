@@ -15,9 +15,14 @@ SCHEMA = "nat-reciprocal-review-v1"
 RECOVERY_SCHEMA = "nat-reciprocal-recovery-v1"
 RECOVERY_PROOF_FIELDS = {"commit", "run_id"}
 MAX_ANCESTORS = 32
+MAX_LIST_ROWS = 100
 REPO = "Lukesworld/Newman-Agent-Terminal"
 BRANCH = "nat-controller-lab-v2"
 WORKFLOW_ID = 472341849
+RUN_LIST = (f"/actions/workflows/{WORKFLOW_ID}/runs?branch={BRANCH}"
+            "&head_sha={}&per_page=100")
+TERMINAL_CONCLUSIONS = frozenset({"success", "failure", "neutral", "cancelled", "skipped",
+                                  "timed_out", "action_required", "stale", "startup_failure"})
 MAX_RECORD = 32768
 MAX_TEXT = 4096
 TEXT_FIELDS = ("claim_challenged", "falsification_method", "evidence", "priority_comparison",
@@ -82,17 +87,68 @@ def validate(raw, parent):
 def get(path):
     """Public exact-repository metadata only; no token or redirect."""
     if (re.fullmatch(r"/actions/(runs|artifacts)/[1-9][0-9]{0,19}", path) is None
-            and re.fullmatch(r"/actions/runs/[1-9][0-9]{0,19}/artifacts\?per_page=100", path) is None):
+            and re.fullmatch(r"/actions/runs/[1-9][0-9]{0,19}/artifacts\?per_page=100", path) is None
+            and re.fullmatch(re.escape(RUN_LIST).replace(r"\{\}", "[0-9a-f]{40}"), path) is None):
         raise ValueError("Unexpected audit path")
     url = "https://api.github.com/repos/" + REPO + path
     request = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "NAT-reciprocal-review/1"})
     with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
+        if "?" in path and response.headers.get("Link"):
+            raise ValueError("Paginated official metadata is not complete in one bounded response")
         raw = response.read(512001)
     if len(raw) > 512000:
         raise ValueError("Audit response exceeds bounds")
     return json.loads(raw, object_pairs_hook=_unique, parse_constant=_constant)
+
+
+def _run_metadata(row, commit):
+    """Validate every row, refusing unresolved or rerun histories rather than downgrading."""
+    if (type(row) is not dict or type(row.get("id")) is not int or not _id(str(row["id"]))
+            or type(row.get("workflow_id")) is not int or row["workflow_id"] != WORKFLOW_ID
+            or type(row.get("repository")) is not dict or row["repository"].get("full_name") != REPO
+            or type(row.get("head_repository")) is not dict or row["head_repository"].get("full_name") != REPO
+            or row.get("status") != "completed" or type(row.get("conclusion")) is not str
+            or row["conclusion"] not in TERMINAL_CONCLUSIONS
+            or row.get("head_sha") != commit or row.get("head_branch") != BRANCH
+            or type(row.get("run_number")) is not int or not _id(str(row["run_number"]))
+            or type(row.get("run_attempt")) is not int or row["run_attempt"] != 1):
+        raise ValueError("Invalid official workflow run provenance")
+    return row
+
+
+def _complete_list(listing, key):
+    if type(listing) is not dict:
+        raise ValueError("Invalid official metadata list")
+    rows, total = listing.get(key), listing.get("total_count")
+    if type(rows) is not list or type(total) is not int or not 0 <= total == len(rows) <= MAX_LIST_ROWS:
+        raise ValueError("Incomplete official metadata list")
+    return rows
+
+
+def select_latest_run(record, history):
+    """Select by first-parent proximity, then official run number; never fall back
+    to older evidence just because the nearest verified archive is unavailable.
+    All official lists up through the claimed evidence ancestor must be complete.
+    """
+    proof = record["previous_verified"]
+    for commit in history:
+        rows = _complete_list(get(RUN_LIST.format(commit)), "workflow_runs")
+        runs = [_run_metadata(row, commit) for row in rows]
+        if len({row["id"] for row in runs}) != len(runs):
+            raise ValueError("Duplicate workflow run ID")
+        if len({row["run_number"] for row in runs}) != len(runs):
+            raise ValueError("Ambiguous workflow run number")
+        eligible = [row for row in runs if row["conclusion"] == "success"]
+        if eligible:
+            newest = max(eligible, key=lambda row: row["run_number"])
+            if commit != proof["commit"] or str(newest["id"]) != proof["run_id"]:
+                raise ValueError("Prior evidence is not the newest eligible first-parent run")
+            return newest
+        if commit == proof["commit"]:
+            break
+    raise ValueError("No eligible official run at claimed evidence ancestor")
 
 
 def verify_remote(record):
@@ -102,18 +158,29 @@ def verify_remote(record):
     Archive download and digest verification remain separate independent steps.
     """
     proof = record["previous_verified"]
-    run_id = int(proof["run_id"])
-    run = get("/actions/runs/" + proof["run_id"])
-    if (type(run) is not dict or type(run.get("id")) is not int or run["id"] != run_id
-            or type(run.get("workflow_id")) is not int or run["workflow_id"] != WORKFLOW_ID
-            or type(run.get("repository")) is not dict or run["repository"].get("full_name") != REPO
-            or type(run.get("head_repository")) is not dict or run["head_repository"].get("full_name") != REPO
-            or run.get("status") != "completed" or run.get("conclusion") != "success"
-            or run.get("head_sha") != proof["commit"] or run.get("head_branch") != BRANCH
-            or type(run.get("run_attempt")) is not int or run["run_attempt"] != 1):
+    history = verify_ancestry(record, record["parent_commit"])
+    selected = select_latest_run(record, history)
+    run = _run_metadata(get("/actions/runs/" + proof["run_id"]), proof["commit"])
+    if (run["id"] != selected["id"] or run["run_number"] != selected["run_number"]
+            or run["run_attempt"] != selected["run_attempt"] or run["conclusion"] != "success"):
         raise ValueError("Prior official run provenance mismatch")
+    evidence = verify_evidence(record)
+    # This second bounded pass detects currently observable metadata changes while
+    # verification was in progress. GitHub public metadata is not an atomic snapshot.
+    repeated = select_latest_run(record, history)
+    if (repeated["id"], repeated["run_number"], repeated["run_attempt"]) != (
+            selected["id"], selected["run_number"], selected["run_attempt"]):
+        raise ValueError("Prior run selection changed during verification")
+    if verify_evidence(record) != evidence:
+        raise ValueError("Prior archive state changed during verification")
+    return evidence
+
+
+def verify_evidence(record):
     if record["schema"] == RECOVERY_SCHEMA:
         return verify_recovery(record)
+    proof = record["previous_verified"]
+    run_id = int(proof["run_id"])
     artifact_id = int(proof["artifact_id"])
     artifact = get("/actions/artifacts/" + proof["artifact_id"])
     if type(artifact) is not dict:
@@ -139,11 +206,7 @@ def verify_recovery(record):
     """
     proof = record["previous_verified"]
     listing = get("/actions/runs/" + proof["run_id"] + "/artifacts?per_page=100")
-    if type(listing) is not dict:
-        raise ValueError("Invalid recovery artifact list")
-    rows, total = listing.get("artifacts"), listing.get("total_count")
-    if type(rows) is not list or type(total) is not int or not 0 <= total == len(rows) <= 100:
-        raise ValueError("Incomplete recovery artifact list")
+    rows = _complete_list(listing, "artifacts")
     expected = "nat-engineering-handoff-" + proof["run_id"] + "-1"
     matches = []
     for row in rows:
@@ -175,8 +238,11 @@ def verify_ancestry(record, parent):
          "--max-count=" + str(MAX_ANCESTORS), parent],
         check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
     ).stdout.decode("ascii").splitlines()
-    if not history or history[0] != parent or record["previous_verified"]["commit"] not in history:
+    if (not history or history[0] != parent or len(history) > MAX_ANCESTORS
+            or any(not _hex(commit, 40) for commit in history) or len(set(history)) != len(history)
+            or record["previous_verified"]["commit"] not in history):
         raise ValueError("Prior verified run is not in bounded first-parent history")
+    return history
 
 
 def _read(path):
@@ -207,7 +273,6 @@ def main(argv=None):
                   "record_valid": True, "reviewer_identity_verified": False,
                   "remote_write_authorized": False, "prior_metadata_verified": False}
         if args.verify_remote:
-            verify_ancestry(record, args.parent)
             proof = verify_remote(record)
             result["prior_metadata_verified"] = proof["metadata_verified"]
             result["prior_archive_bytes_verified"] = proof["archive_bytes_verified"]

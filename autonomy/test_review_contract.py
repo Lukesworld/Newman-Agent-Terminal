@@ -2,6 +2,7 @@
 import copy
 import json
 import unittest
+import urllib.error
 from unittest.mock import patch
 import review_contract as r
 
@@ -16,7 +17,7 @@ class ReviewTests(unittest.TestCase):
                        **{field: "Concrete bounded evidence for " + field for field in r.TEXT_FIELDS}}
         self.run = {"id": 12, "workflow_id": r.WORKFLOW_ID, "repository": {"full_name": r.REPO},
                     "head_repository": {"full_name": r.REPO}, "status": "completed", "conclusion": "success",
-                    "head_sha": "b" * 40, "head_branch": r.BRANCH, "run_attempt": 1}
+                    "head_sha": "b" * 40, "head_branch": r.BRANCH, "run_attempt": 1, "run_number": 5}
         self.artifact = {"id": 23, "name": "nat-engineering-handoff-12-1", "digest": "sha256:" + "c" * 64,
                          "expired": False, "workflow_run": {"id": 12, "head_sha": "b" * 40, "head_branch": r.BRANCH}}
 
@@ -57,16 +58,62 @@ class ReviewTests(unittest.TestCase):
             obj = copy.deepcopy(self.record); obj["previous_verified"][field] = value
             with self.assertRaises(ValueError): self.verify(obj)
 
+    @staticmethod
+    def runs(rows):
+        return {"total_count": len(rows), "workflow_runs": rows}
+
+    def mock_remote(self, obj=None, run=None, artifact=None, listing=None,
+                    listings=None, history=None, change=None):
+        obj = self.verify(obj)
+        run = self.run if run is None else run
+        artifact = self.artifact if artifact is None else artifact
+        history = history or [self.parent, "b" * 40]
+        paths = {r.RUN_LIST.format(self.parent): self.runs([]),
+                 r.RUN_LIST.format("b" * 40): self.runs([self.run]),
+                 "/actions/runs/12": run, "/actions/artifacts/23": artifact,
+                 "/actions/runs/12/artifacts?per_page=100": listing}
+        paths.update(listings or {})
+        calls = []
+        def api(path):
+            calls.append(path)
+            if change and path == change[0] and calls.count(path) >= 2:
+                value = change[1]
+            else:
+                value = paths[path]
+            if isinstance(value, Exception):
+                raise value
+            return value
+        with patch.object(r.subprocess, "run") as command, patch.object(r, "get", side_effect=api):
+            command.return_value.stdout = ("\n".join(history) + "\n").encode()
+            return r.verify_remote(obj), calls
+
     def remote(self, run=None, artifact=None):
-        with patch.object(r, "get", side_effect=[self.run if run is None else run,
-                                                self.artifact if artifact is None else artifact]) as get:
-            result = r.verify_remote(self.verify())
-            self.assertEqual([c.args[0] for c in get.call_args_list], ["/actions/runs/12", "/actions/artifacts/23"])
-            return result
+        result, calls = self.mock_remote(run=run, artifact=artifact)
+        expected = [r.RUN_LIST.format(self.parent), r.RUN_LIST.format("b" * 40)]
+        self.assertEqual(calls, expected + ["/actions/runs/12", "/actions/artifacts/23"]
+                         + expected + ["/actions/artifacts/23"])
+        return result
 
     def test_public_get_refuses_wrong_path(self):
         with self.assertRaises(ValueError): r.get("/contents/nat.py")
         with self.assertRaises(ValueError): r.get("/actions/runs/0")
+        valid = r.RUN_LIST.format(self.parent)
+        for wrong in (valid.replace(r.BRANCH, "main"), valid.replace(str(r.WORKFLOW_ID), "1"),
+                      valid.replace(self.parent, "main"), valid + "&page=2"):
+            with self.subTest(path=wrong), self.assertRaises(ValueError):
+                r.get(wrong)
+
+    def test_public_get_rejects_link_pagination(self):
+        with patch.object(r.urllib.request, "build_opener") as builder:
+            response = builder.return_value.open.return_value.__enter__.return_value
+            response.headers = {"Link": '<https://api.github.com/?page=2>; rel="next"'}
+            with self.assertRaisesRegex(ValueError, "Paginated"):
+                r.get(r.RUN_LIST.format(self.parent))
+            response.read.assert_not_called()
+            response.headers = {}
+            response.read.return_value = b'{"total_count":0,"workflow_runs":[]}'
+            self.assertEqual(r.get(r.RUN_LIST.format(self.parent)), self.runs([]))
+
 
     def test_remote_valid(self):
         result = self.remote()
@@ -91,15 +138,17 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify(dict(self.record, **{f: "Concrete bounded evidence" for f in r.TEXT_FIELDS}))
 
-    def recovery(self, listing):
+    def recovery_record(self):
         obj = copy.deepcopy(self.record)
         obj["schema"] = r.RECOVERY_SCHEMA
         obj["previous_verified"].pop("artifact_id")
         obj["previous_verified"].pop("archive_sha256")
-        with patch.object(r, "get", side_effect=[self.run, listing]) as get:
-            result = r.verify_remote(self.verify(obj))
-            self.assertEqual(get.call_args_list[-1].args[0], "/actions/runs/12/artifacts?per_page=100")
-            return result
+        return obj
+
+    def recovery(self, listing, **kwargs):
+        result, calls = self.mock_remote(obj=self.recovery_record(), listing=listing, **kwargs)
+        self.assertEqual(calls[-1], "/actions/runs/12/artifacts?per_page=100")
+        return result
 
     def test_recovery_expired_and_purged(self):
         for listing, state in [
@@ -127,6 +176,87 @@ class ReviewTests(unittest.TestCase):
     def test_recovery_does_not_claim_prior_archive(self):
         with self.assertRaises(ValueError):
             self.verify(dict(self.record, schema=r.RECOVERY_SCHEMA))
+
+    def test_newer_ancestor_forces_fresh_evidence_in_both_schemas(self):
+        newest = dict(self.run, id=22, run_number=6, head_sha=self.parent)
+        for obj in (self.record, self.recovery_record()):
+            with self.subTest(schema=obj["schema"]), self.assertRaisesRegex(ValueError, "newest"):
+                self.mock_remote(obj=obj, listing={"total_count": 0, "artifacts": []},
+                                 listings={r.RUN_LIST.format(self.parent): self.runs([newest])})
+
+    def test_same_commit_order_is_run_number_not_api_order_or_id(self):
+        # IDs are intentionally not chronological; first list item is not newest.
+        newer = dict(self.run, id=11, run_number=6)
+        for rows in ([self.run, newer], [newer, self.run]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "newest"):
+                self.mock_remote(listings={r.RUN_LIST.format("b" * 40): self.runs(rows)})
+        older = dict(self.run, id=99, run_number=4)
+        result, _ = self.mock_remote(listings={r.RUN_LIST.format("b" * 40): self.runs([self.run, older])})
+        self.assertTrue(result["metadata_verified"])
+
+    def test_first_parent_priority_even_when_run_number_is_older(self):
+        nearest = dict(self.run, id=9, run_number=1, head_sha=self.parent)
+        with self.assertRaisesRegex(ValueError, "newest"):
+            self.mock_remote(listings={r.RUN_LIST.format(self.parent): self.runs([nearest])})
+
+    def test_newer_rerun_or_pending_run_blocks_selection(self):
+        for changes in ({"run_attempt": 2}, {"status": "in_progress", "conclusion": None},
+                        {"status": "queued", "conclusion": None}):
+            row = dict(self.run, id=22, run_number=6, head_sha=self.parent, **changes)
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "provenance"):
+                self.recovery({"total_count": 0, "artifacts": []},
+                              listings={r.RUN_LIST.format(self.parent): self.runs([row])})
+
+    def test_newer_terminal_first_attempt_failure_can_be_skipped(self):
+        failed = dict(self.run, id=22, run_number=6, conclusion="failure", head_sha=self.parent)
+        result = self.recovery({"total_count": 0, "artifacts": []},
+                               listings={r.RUN_LIST.format(self.parent): self.runs([failed])})
+        self.assertEqual(result["archive_state"], "missing-not-proven-expired")
+        with self.assertRaisesRegex(ValueError, "No eligible"):
+            self.mock_remote(listings={r.RUN_LIST.format("b" * 40): self.runs([dict(self.run, conclusion="failure")])})
+
+    def test_list_fail_closed_on_ambiguous_or_malformed_records(self):
+        path = r.RUN_LIST.format("b" * 40)
+        for value in (
+            self.runs([self.run, dict(self.run)]),
+            self.runs([self.run, dict(self.run, id=13)]),
+            self.runs([self.run, dict(self.run, run_number=7)]),
+            self.runs([dict(self.run, workflow_id=9)]),
+            self.runs([dict(self.run, head_branch="main")]),
+            self.runs([dict(self.run, head_sha=self.parent)]),
+            self.runs([dict(self.run, repository={"full_name":"fork/repo"})]),
+            self.runs([dict(self.run, head_repository=None)]),
+            self.runs([dict(self.run, run_attempt=True)]),
+            self.runs([dict(self.run, run_number=None)]),
+            self.runs([dict(self.run, status="in_progress")]),
+            self.runs([dict(self.run, conclusion="unknown")]),
+            self.runs([dict(self.run, conclusion=[])]),
+            {"total_count": 101, "workflow_runs": [self.run]},
+            {"total_count": 2, "workflow_runs": [self.run]},
+            {"total_count": True, "workflow_runs": [self.run]},
+            {"workflow_runs": []}, None,
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.mock_remote(listings={path: value})
+
+    def test_rate_limit_or_missing_metadata_is_not_empty_list(self):
+        for status in (403, 404, 429, 503):
+            err = urllib.error.HTTPError("https://api.github.com/", status, "test", None, None)
+            with self.subTest(status=status), self.assertRaises(OSError):
+                self.mock_remote(listings={r.RUN_LIST.format(self.parent): err})
+
+    def test_concurrent_new_success_or_archive_reappearance_blocks_recovery(self):
+        empty = {"total_count": 0, "artifacts": []}
+        newest = dict(self.run, id=22, run_number=6, head_sha=self.parent)
+        with self.assertRaisesRegex(ValueError, "newest"):
+            self.recovery(empty, change=(r.RUN_LIST.format(self.parent), self.runs([newest])))
+        with self.assertRaisesRegex(ValueError, "Live"):
+            self.recovery(empty, change=("/actions/runs/12/artifacts?per_page=100",
+                                        {"total_count":1, "artifacts":[self.artifact]}))
+
+    def test_selected_detail_must_agree_with_list(self):
+        with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+            self.mock_remote(run=dict(self.run, run_number=6))
 
     def test_ancestry_requires_actual_first_parent_history(self):
         with patch.object(r.subprocess, "run") as command:
