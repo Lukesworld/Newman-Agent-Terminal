@@ -42,11 +42,22 @@ def infer(url, token, model, messages):
     req = urllib.request.Request(url,data=data,headers={"User-Agent":"Newman-Agent-Terminal/0.1",'Authorization':'Bearer '+token,'Content-Type':'application/json'})
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=150) as r:
-            obj = json.loads(r.read(2_000_000))
+            raw = r.read(2_000_001)
+            if len(raw)>2_000_000: raise ValueError('Inference response too large')
+            obj = json.loads(raw)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f'Inference HTTP {e.code}: '+clean(e.read(600).decode(errors='replace')).replace(token,'[REDACTED]')) from None
+    if not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):
+        raise ValueError('Provider rejected inference')
     obj = obj.get('result',obj)
-    content = obj['choices'][0]['message']['content']
+    if not isinstance(obj,dict): raise ValueError('Invalid inference envelope')
+    choices = obj.get('choices')
+    if not isinstance(choices,list) or len(choices)!=1 or not isinstance(choices[0],dict) or choices[0].get('finish_reason')!='stop':
+        raise ValueError('Incomplete inference response')
+    message = choices[0].get('message')
+    if not isinstance(message,dict) or message.get('role')!='assistant' or message.get('refusal') or message.get('tool_calls') or message.get('function_call'):
+        raise ValueError('Unexpected inference message')
+    content = message.get('content')
     if not isinstance(content,str): raise ValueError('Model did not return text')
     content = content.strip()
     if content.startswith('```'):
