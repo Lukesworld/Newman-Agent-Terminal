@@ -20,16 +20,15 @@ from run import IMAGE, test_source
 from review_contract import _unique, _constant
 
 FIXTURE = Path(__file__).with_name("runtime_fixture.py")
-EXPECTED_RECIPE = "reject-json-constants-v1"
+EXPECTED_RECIPE = "strict-json-envelope-v1"
 
 def fixture(base, candidate, scenario, mode, output=None):
     recipe = gate.select_recipe(base, EXPECTED_RECIPE)
-    if len(recipe.replacements) != 1:
-        raise ValueError("Fixture requires a single reviewed replacement")
-    old, new = recipe.replacements[0]
+    if not 0 < len(recipe.replacements) <= 2:
+        raise ValueError("Fixture requires bounded reviewed replacements")
     config = dict(scenario=scenario, mode=mode, image=IMAGE,
                   base_sha256=gate.sha(base), candidate_sha256=gate.sha(candidate),
-                  old=old.decode(), new=new.decode(), candidate_output=output)
+                  replacements=tuple((old.decode(), new.decode()) for old, new in recipe.replacements), candidate_output=output)
     return "CONFIG_DATA = " + repr(config) + "\n" + FIXTURE.read_text(encoding="utf-8")
 
 def exercise_edit(base, candidate, mode):

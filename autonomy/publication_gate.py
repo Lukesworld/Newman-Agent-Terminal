@@ -47,6 +47,10 @@ THIRD_HASH = "097ee2c43258a0683f9d90199fde9bde310a11bcba14e34f61dba94ed376d163"
 CONSTANT_OLD = b"    out = json.loads(content, object_pairs_hook=unique_object)\n"
 CONSTANT_NEW = b"    def reject_constant(value):\n        raise ValueError('Nonstandard JSON constant in model action')\n    out = json.loads(content, object_pairs_hook=unique_object, parse_constant=reject_constant)\n"
 
+# Full strict-envelope repair supersedes the historical constants-only recipe.
+STRICT_HASH = 'dcd495b13ba2bdb0cb5ca88c0f6fea14316fd579cc07d3213f60d30c42f512a6'
+STRICT_REPLACEMENTS = ((b"    try:\n        with urllib.request.build_opener(NoRedirect()).open(req,timeout=150) as r:\n            raw = r.read(2_000_001)\n            if len(raw)>2_000_000: raise ValueError('Inference response too large')\n            obj = json.loads(raw)\n    except urllib.error.HTTPError as e:\n        raise RuntimeError(f'Inference HTTP {e.code}: '+clean(e.read(600).decode(errors='replace')).replace(token,'[REDACTED]')) from None\n    if not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):\n", b"    import math\n    def unique_object(pairs):\n        obj = {}\n        for key, value in pairs:\n            if key in obj: raise ValueError('Duplicate JSON key in inference response')\n            obj[key] = value\n        return obj\n    def reject_constant(_):\n        raise ValueError('Nonstandard JSON constant in inference response')\n    def finite_float(number):\n        value = float(number)\n        if not math.isfinite(value): raise ValueError('Nonfinite JSON number in inference response')\n        return value\n    def strict_json(raw):\n        return json.loads(raw, object_pairs_hook=unique_object,\n                          parse_constant=reject_constant, parse_float=finite_float)\n    try:\n        with urllib.request.build_opener(NoRedirect()).open(req,timeout=150) as r:\n            raw = r.read(2_000_001)\n            if len(raw)>2_000_000: raise ValueError('Inference response too large')\n            obj = strict_json(raw)\n    except urllib.error.HTTPError as e:\n        raise RuntimeError(f'Inference HTTP {e.code}: '+clean(e.read(600).decode(errors='replace')).replace(token,'[REDACTED]')) from None\n    if not isinstance(obj,dict) or ('success' in obj and obj['success'] is not True) or obj.get('error'):\n"), (b"    def unique_object(pairs):\n        obj = {}\n        for key, value in pairs:\n            if key in obj: raise ValueError('Duplicate JSON key in model action')\n            obj[key] = value\n        return obj\n    out = json.loads(content, object_pairs_hook=unique_object)\n", b'    out = strict_json(content)\n'))
+
 @dataclass(frozen=True)
 class Recipe:
     recipe_id: str
@@ -66,6 +70,9 @@ REGISTRY = MappingProxyType({
     "reject-json-constants-v1": Recipe(
         "reject-json-constants-v1", SECOND_DEVELOPMENT, SECOND_HASH, THIRD_HASH,
         ((CONSTANT_OLD, CONSTANT_NEW),), "constants"),
+    "strict-json-envelope-v1": Recipe(
+        "strict-json-envelope-v1", SECOND_DEVELOPMENT, SECOND_HASH, STRICT_HASH,
+        STRICT_REPLACEMENTS, "strict-json"),
 })
 
 def sha(data):
@@ -79,7 +86,7 @@ def select_recipe(base, recipe_id=None):
     if type(base) is not bytes or not 0 < len(base) <= MAX_SOURCE:
         raise ValueError("Bounded byte-exact source required")
     found = [r for r in REGISTRY.values() if r.base_sha256 == sha(base)
-             and (recipe_id is None or r.recipe_id == recipe_id)]
+             and (r.recipe_id != "reject-json-constants-v1" if recipe_id is None else r.recipe_id == recipe_id)]
     if len(found) != 1:
         raise ValueError("No unique reviewed recipe for this source")
     return found[0]
@@ -202,6 +209,9 @@ for raw, expected in cases:
 '''
 
 def harnesses(recipe):
+    if recipe.probe == "strict-json":
+        probe = Path(__file__).with_name("strict_parser_cli_probe.py").read_text(encoding="utf-8")
+        return "EXPECT_FULL = False\n" + probe, "EXPECT_FULL = True\n" + probe
     common = COMMON + PROBES[recipe.probe]
     return common + EXPECT_BASELINE, common + EXPECT_CANDIDATE
 
@@ -232,7 +242,7 @@ def _exhausted_packet(*, base_commit, main_commit, controller_commit, run_id, ru
         "schema": SCHEMA, "status": "no-candidate", "repository": REPOSITORY,
         "target_ref": TARGET_REF, "base_commit": base_commit, "main_commit": main_commit,
         "controller_commit": controller_commit, "run_id": run_id, "run_attempt": run_attempt,
-        "recipe_id": None, "changed_paths": [], "base_sha256": THIRD_HASH,
+        "recipe_id": None, "changed_paths": [], "base_sha256": STRICT_HASH,
         "candidate_sha256": None,
         "proof": {"mode": "not-applicable", "reason": "reviewed registry exhausted"},
         "remote_write_authorized": False,
@@ -250,9 +260,11 @@ def _packet(recipe, *, base_commit, main_commit, controller_commit, run_id, run_
         "candidate_sha256": recipe.candidate_sha256,
         "proof": {
             "mode": "isolated-docker-positive-exits",
-            "baseline_valid_controls": 2, "baseline_defects_reproduced": 2,
-            "candidate_valid_controls": 2, "candidate_invalid_rejected": 2,
-            "inherited_invalid_rejected_each": 2 if recipe.probe == "duplicates" else (4 if recipe.probe == "constants" else 0),
+            "baseline_valid_controls": 3 if recipe.probe == "strict-json" else 2,
+            "baseline_defects_reproduced": 15 if recipe.probe == "strict-json" else 2,
+            "candidate_valid_controls": 3 if recipe.probe == "strict-json" else 2,
+            "candidate_invalid_rejected": 15 if recipe.probe == "strict-json" else 2,
+            "inherited_invalid_rejected_each": 2 if recipe.probe == "duplicates" else (4 if recipe.probe in ("constants", "strict-json") else 0),
             "baseline_positive_exit": True, "candidate_positive_exit": True,
             "baseline_harness_sha256": sha(baseline_harness.encode()),
             "candidate_harness_sha256": sha(candidate_harness.encode()),
@@ -267,7 +279,7 @@ def verify(base, *, base_commit, main_commit, controller_commit, run_id,
     """Run both expected-outcome harnesses; only True is accepted."""
     # Only this exact terminal source has no further reviewed recipe.
     # Unknown bytes, explicit unknown recipe, or stale main still fail closed.
-    if recipe_id is None and type(base) is bytes and 0 < len(base) <= MAX_SOURCE and sha(base) == THIRD_HASH:
+    if recipe_id is None and type(base) is bytes and 0 < len(base) <= MAX_SOURCE and sha(base) == STRICT_HASH:
         _context_common(repository, target_ref, base_commit, main_commit,
                         controller_commit, run_id, run_attempt, changed_paths)
         if base_commit in (PROTECTED_MAIN, FIRST_DEVELOPMENT, SECOND_DEVELOPMENT):
@@ -278,6 +290,8 @@ def verify(base, *, base_commit, main_commit, controller_commit, run_id,
     recipe = select_recipe(base, recipe_id)
     _context(repository, target_ref, recipe, base_commit, main_commit,
              controller_commit, run_id, run_attempt, changed_paths)
+    if recipe.recipe_id == "reject-json-constants-v1":
+        raise ValueError("Historical partial repair superseded; not a publication candidate")
     candidate = derive(base, recipe.recipe_id)
     baseline_harness, candidate_harness = harnesses(recipe)
     # Never count a False/timeout/error on baseline as defect reproduction.
@@ -296,6 +310,8 @@ def validate_receipt(receipt, base, *, actual_development, actual_main,
     if type(receipt) is not dict or receipt.get("status") != "candidate":
         raise ValueError("Invalid or noncandidate receipt")
     recipe = select_recipe(base, receipt.get("recipe_id"))
+    if recipe.recipe_id == "reject-json-constants-v1":
+        raise ValueError("Historical partial repair superseded; receipt cannot publish")
     _context(REPOSITORY, target_ref, recipe, actual_development, actual_main,
              expected_controller, expected_run_id, "1", ("nat.py",))
     expected = _packet(recipe, base_commit=actual_development, main_commit=actual_main,

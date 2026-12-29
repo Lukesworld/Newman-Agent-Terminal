@@ -27,11 +27,16 @@ class PublicationTests(unittest.TestCase):
         next_source=g.derive(self.first)
         self.assertEqual(g.sha(next_source),g.SECOND_HASH)
         self.assertEqual(next_source,self.first.replace(g.DUP_OLD,g.DUP_NEW,1))
-        third = g.derive(next_source)
+        third = g.derive(next_source,"reject-json-constants-v1")
         self.assertEqual(g.sha(third),g.THIRD_HASH)
         self.assertEqual(third,next_source.replace(g.CONSTANT_OLD,g.CONSTANT_NEW,1))
         with self.assertRaises(ValueError):
-            g.derive(third)  # no unknown fourth transition
+            g.derive(third)  # incomplete historical source remains unreviewed
+        strict = g.derive(next_source)
+        self.assertEqual(g.sha(strict),g.STRICT_HASH)
+        self.assertNotEqual(strict,third)
+        with self.assertRaises(ValueError):
+            g.derive(strict)
 
     def test_nonunique_or_unreviewed_input_rejected(self):
         for source in (self.first+b"\n", self.first+g.DUP_OLD, b"x"*20001, self.original+b"\n", "text"):
@@ -122,15 +127,34 @@ class PublicationTests(unittest.TestCase):
         base=g.derive(self.first)
         with patch.object(g,"test_source",side_effect=[True,True]) as test:
             receipt=g.verify(base,**self.args(g.SECOND_DEVELOPMENT))
-            self.assertEqual(receipt["recipe_id"],"reject-json-constants-v1")
+            self.assertEqual(receipt["recipe_id"],"strict-json-envelope-v1")
             self.assertEqual(receipt["proof"]["inherited_invalid_rejected_each"],4)
-            self.assertEqual(receipt["candidate_sha256"],g.THIRD_HASH)
+            self.assertEqual(receipt["candidate_sha256"],g.STRICT_HASH)
+            self.assertEqual(receipt["proof"]["candidate_invalid_rejected"],15)
+            self.assertEqual(receipt["proof"]["baseline_valid_controls"],3)
+            self.assertIn("nat.main()",test.call_args_list[0].args[1])
             self.assertIn("Infinity",test.call_args_list[0].args[1])
             self.assertFalse(receipt["remote_write_authorized"])
         with patch.object(g,"test_source") as test:
             with self.assertRaises(ValueError):
                 g.verify(base,**self.args(g.FIRST_DEVELOPMENT))
             test.assert_not_called()
+
+    def test_partial_receipt_is_superseded(self):
+        base=g.derive(self.first)
+        old=g.select_recipe(base,"reject-json-constants-v1")
+        with patch.object(g,"test_source") as execute:
+            with self.assertRaisesRegex(ValueError,"superseded"):
+                g.verify(base,**self.args(g.SECOND_DEVELOPMENT),recipe_id=old.recipe_id)
+            execute.assert_not_called()
+        historical=g._packet(old,base_commit=g.SECOND_DEVELOPMENT,main_commit=g.PROTECTED_MAIN,
+                             controller_commit=self.controller,run_id="12345",run_attempt="1")
+        historical["receipt_sha256"]=g.sha(g.canonical(historical))
+        with self.assertRaisesRegex(ValueError,"superseded"):
+            g.validate_receipt(historical,base,actual_development=g.SECOND_DEVELOPMENT,
+                actual_main=g.PROTECTED_MAIN,expected_controller=self.controller,expected_run_id="12345")
+        with self.assertRaises(ValueError):
+            g.verify(g.derive(base,old.recipe_id),**self.args("d"*40))
 
     def test_known_terminal_is_distinct_no_candidate(self):
         terminal=g.derive(g.derive(self.first))

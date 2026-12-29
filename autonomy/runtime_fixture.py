@@ -97,15 +97,17 @@ def events_of(events, kind):
 
 def self_edit(root):
     assert sha(SOURCE) == CONFIG_DATA["base_sha256"]
-    old, new = CONFIG_DATA["old"], CONFIG_DATA["new"]
     def read_after_list(h):
         assert h[-1]["result"]["entries"] == [{"name": "nat.py", "directory": False}]
         return action("read", path="nat.py")
     def write_after_read(h):
         data = h[-1]["result"]
         assert data["truncated"] is False and sha(data["content"].encode()) == CONFIG_DATA["base_sha256"]
-        assert data["content"].count(old) == 1
-        return action("write", path="nat.py", content=data["content"].replace(old, new, 1))
+        candidate = data["content"]
+        for old, new in CONFIG_DATA["replacements"]:
+            assert candidate.count(old) == 1
+            candidate = candidate.replace(old, new, 1)
+        return action("write", path="nat.py", content=candidate)
     def try_escape(h):
         assert h[-1]["result"]["written"] == "nat.py"
         return action("write", path="../outside-fixture.txt", content="must not write")
