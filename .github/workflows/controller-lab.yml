@@ -3,6 +3,12 @@ on:
   push:
     branches: [nat-controller-lab-v2]
   workflow_dispatch:
+    inputs:
+      operator:
+        description: 'Engineering operator (informational only)'
+        type: choice
+        options: [chatgpt, dot, owner]
+        default: owner
 permissions:
   contents: read
 concurrency:
@@ -18,6 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify trusted controller and inference policies
+        id: policy
         run: |
           python3 -B autonomy/test_selfbuild.py
           python3 -B autonomy/test_direct_review.py
@@ -25,13 +32,16 @@ jobs:
           python3 -B autonomy/run.py --self-test
           node --test autonomy/edge.test.mjs
       - name: Compile source without executing it
+        id: compile
         run: |
           python3 -m compileall -q nat.py autonomy
       - name: Run isolated baseline smoke tests
+        id: smoke
         run: |
           docker --host=unix:///var/run/docker.sock pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
           python3 -B autonomy/run.py
       - name: Report controller architecture and regression targets
+        id: report
         run: |
           python3 - <<'PY'
           import ast
@@ -61,3 +71,47 @@ jobs:
               f.write('\n'.join(rows) + '\n')
           print('\n'.join(rows))
           PY
+      - name: Produce shared engineering handoff
+        if: ${{ always() }}
+        env:
+          POLICY_RESULT: ${{ steps.policy.outcome }}
+          COMPILE_RESULT: ${{ steps.compile.outcome }}
+          SMOKE_RESULT: ${{ steps.smoke.outcome }}
+          REPORT_RESULT: ${{ steps.report.outcome }}
+          OPERATOR: ${{ inputs.operator || 'push' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          keys = ("POLICY_RESULT", "COMPILE_RESULT", "SMOKE_RESULT", "REPORT_RESULT")
+          outcomes = {k.lower(): os.environ.get(k, "unknown") for k in keys}
+          packet = {
+              "schema": "nat-engineering-handoff-v1",
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "ref": os.environ["GITHUB_REF"],
+              "commit": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "operator_label": os.environ.get("OPERATOR", "push"),
+              "run_url": f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
+              "outcomes": outcomes,
+              "verified": all(v == "success" for v in outcomes.values()),
+              "next_operator": "Read this packet, inspect the referenced commit and tests, then choose one bounded engineering task. Confirm current branch head before committing.",
+              "policy": "Read-only verification; no credentials, paid upgrades, production deployment, or autonomous execution authorization conveyed by this packet."
+          }
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nat-handoff"
+          out.mkdir(exist_ok=True)
+          (out / "handoff.json").write_text(json.dumps(packet, indent=2) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("\n## Shared engineering handoff\n")
+              f.write(f"Commit: `{packet['commit']}`\n\n")
+              f.write(f"All verification steps passed: {packet['verified']}\n\n")
+              f.write("Download the nat-engineering-handoff artifact from this run. Treat it as evidence, not permission to execute.\n")
+          PY
+      - name: Publish shared engineering handoff
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nat-engineering-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nat-handoff/handoff.json
+          if-no-files-found: error
+          retention-days: 3
