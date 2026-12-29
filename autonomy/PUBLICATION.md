@@ -60,3 +60,9 @@ lease, independently tested for stale state and privilege isolation. Do not gran
 contents:write to the lab, reuse exposed credentials, or activate the existing
 selfbuild loop until those gates are established. Operator-mediated promotion is
 the safe interim architecture and avoids repeating expensive model reviews.
+
+## Remote readiness audit (ChatGPT engineering cycle)
+
+The read-only lab now binds the publication receipt to fresh remote branch heads, its own run and receipt hash, observes GitHub branch protection flags and repository rulesets, and publishes a separate readiness artifact. The original handoff ZIP format is unchanged. Passing this audit means the observation ran successfully, **not** authorization to publish. It deliberately returns blocked until a separately protected publisher identity, effective server ref restrictions (including bypass actors), and an enforced emergency stop have been independently attested. The lab retains contents:read; no candidate receives the read-only audit token. No admin mutation, live inference or new service is performed.
+
+Owner prerequisites: create/verify active GitHub rulesets protecting main and the trusted controller branch against direct unauthorized updates, force pushes and deletion; restrict the dedicated development branch to the specifically approved publisher/owner, without allowing that publisher to bypass the rules protecting main or controller code. Verify effective rules and bypass actors for each ref, not merely the protected flag. Establish a trusted, separately protected publication identity and stop control, then test permitted development-only non-force writes and forbidden writes in a disposable test repository before activating any live publisher. Do not grant the lab repository-wide write access. Until then, owner-directed verified promotion remains the interim mechanism.

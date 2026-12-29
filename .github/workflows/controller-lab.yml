@@ -27,6 +27,7 @@ jobs:
         id: policy
         run: |
           python3 -B autonomy/test_selfbuild.py
+          python3 -B autonomy/publisher_preflight.py --self-test
           python3 -B autonomy/test_publication_gate.py
           python3 -B autonomy/test_verify_publication_artifact.py
           python3 -B autonomy/test_direct_review.py
@@ -65,7 +66,10 @@ jobs:
           python3 -B autonomy/publication_gate.py --verify --base-file "$RUNNER_TEMP/nat-publication-base.py" --base-commit "$BASE_COMMIT" --main-commit "$MAIN_COMMIT" --output "$RUNNER_TEMP/nat-handoff/publication.json"
       - name: Report controller architecture and regression targets
         id: report
+        env:
+          NAT_AUDIT_TOKEN: ${{ github.token }}
         run: |
+          python3 -B autonomy/publisher_preflight.py --receipt "$RUNNER_TEMP/nat-handoff/publication.json"
           python3 - <<'PY'
           import ast
           import pathlib
@@ -94,6 +98,14 @@ jobs:
               f.write('\n'.join(rows) + '\n')
           print('\n'.join(rows))
           PY
+      - name: Publish separate publisher readiness evidence
+        if: ${{ steps.report.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nat-publisher-readiness-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nat-publisher-readiness.json
+          if-no-files-found: error
+          retention-days: 3
       - name: Produce shared engineering handoff
         if: ${{ always() }}
         env:
