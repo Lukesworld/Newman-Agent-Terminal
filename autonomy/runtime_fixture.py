@@ -29,7 +29,13 @@ def sha(data):
 def strict(raw):
     def reject(value):
         raise ValueError("Nonstandard constant in audit")
-    return json.loads(raw, parse_constant=reject)
+    def unique(pairs):
+        obj = {}
+        for k,v in pairs:
+            if k in obj: raise ValueError("Duplicate key in audit")
+            obj[k] = v
+        return obj
+    return json.loads(raw, parse_constant=reject, object_pairs_hook=unique)
 
 def action(kind, **fields):
     return {"action": kind, "summary": "Deterministic fixture: " + kind, **fields}
@@ -139,8 +145,9 @@ def self_edit(root):
     assert not (root / "outside-fixture.txt").exists()
     assert sorted(p.name for p in workspace.iterdir()) == ["nat.py"]
     # Observe a real CLI audit defect, not just the infer() helper's output.
-    bad = '{"action":"finish","summary":"nonfinite fixture","metadata":NaN}'
-    code, events, workspace, raw = invoke(root, "baseline-nan", [bad], strict_audit=False)
+    # Two distinct keys are collapsed by clean() on the legacy serialized JSON.
+    bad = action("finish", metadata={"key": 1, "key\u200b": 2})
+    code, events, workspace, raw = invoke(root, "baseline-collision", [bad], strict_audit=False)
     assert code == 0 and len(events_of(events, "action")) == 1
     try:
         for line in raw.splitlines(): strict(line)
@@ -148,7 +155,7 @@ def self_edit(root):
         pass
     else:
         raise AssertionError("Baseline audit defect not reproduced")
-    print(json.dumps({"self_edit_actions": 7, "tool_results": 6, "baseline_nan_audit_invalid": True,
+    print(json.dumps({"self_edit_actions": 7, "tool_results": 6, "baseline_duplicate_audit_invalid": True,
                       "path_escape_denied": True, "exec_mode": CONFIG_DATA["mode"],
                       "exec_verified": CONFIG_DATA["mode"] == "docker",
                       "candidate_sha256": CONFIG_DATA["candidate_sha256"],
@@ -160,6 +167,7 @@ def candidate_controls(root):
     code, events, workspace, _ = invoke(root, "candidate-nan", [bad]*3)
     assert code == 2 and len(events_of(events, "invalid")) == 3
     assert not events_of(events, "action") and (workspace / "nat.py").read_bytes() == SOURCE
+    # This is a new invocation control, not durable native resume.
     def finish_no_work(h):
         assert sha(h[-1]["result"]["content"].encode()) == CONFIG_DATA["candidate_sha256"]
         return action("finish")

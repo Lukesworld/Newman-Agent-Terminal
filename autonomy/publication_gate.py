@@ -49,6 +49,9 @@ CONSTANT_NEW = b"    def reject_constant(value):\n        raise ValueError('Nons
 
 # Full strict-envelope repair supersedes the historical constants-only recipe.
 STRICT_HASH = 'dcd495b13ba2bdb0cb5ca88c0f6fea14316fd579cc07d3213f60d30c42f512a6'
+STRICT_DEVELOPMENT = "a44de7d24a50e18432c4e36609793d5cb40af102"
+AUDIT_HASH = "b5079ca25cea98a656ace1aad577b5875df658958469206dc036ab9659448ebe"
+AUDIT_REPLACEMENTS = ((b"    def redact(s): return clean(s).replace(token,'[REDACTED]')\n    def emit(kind, payload):\n        line=redact(json.dumps({'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'event':kind,'data':payload},ensure_ascii=False))\n", b"    marker = '[REDACTED]' if token not in '[REDACTED]' else ''\n    def redact_text(value):\n        result = value.replace(token, marker)\n        return marker if token in result else result\n    def redact(s): return redact_text(clean(redact_text(str(s))))\n    def audit_data(value):\n        # Traverse iteratively: redaction must not add a recursion limit to\n        # already parsed JSON (or turn a valid deep record into a crash).\n        root = [None]\n        pending = [(root, 0, value)]\n        while pending:\n            parent, key, item = pending.pop()\n            if isinstance(item,str): parent[key] = redact_text(item)\n            elif isinstance(item,list):\n                result = [None] * len(item)\n                parent[key] = result\n                pending.extend((result,i,value) for i,value in enumerate(item))\n            elif isinstance(item,dict):\n                # Reserve every unchanged name before replacing secret-bearing\n                # names. Generate distinct labels if substitutions collide.\n                reserved = {name for name in item if token not in name}\n                result = {}\n                parent[key] = result\n                counter = 0\n                for name,value in item.items():\n                    label = redact_text(name)\n                    if label in result or (label in reserved and label != name):\n                        while True:\n                            counter += 1\n                            label = marker + '#' + str(counter)\n                            if token in label: label = marker + '~' + str(counter)\n                            if token not in label and label not in reserved and label not in result:\n                                break\n                    result[label] = None\n                    pending.append((result,label,value))\n            else: parent[key] = item\n        return root[0]\n    def emit(kind, payload):\n        line=json.dumps({'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'event':kind,'data':audit_data(payload)},ensure_ascii=True,allow_nan=False)\n"),)
 STRICT_REPLACEMENTS = ((b"    try:\n        with urllib.request.build_opener(NoRedirect()).open(req,timeout=150) as r:\n            raw = r.read(2_000_001)\n            if len(raw)>2_000_000: raise ValueError('Inference response too large')\n            obj = json.loads(raw)\n    except urllib.error.HTTPError as e:\n        raise RuntimeError(f'Inference HTTP {e.code}: '+clean(e.read(600).decode(errors='replace')).replace(token,'[REDACTED]')) from None\n    if not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):\n", b"    import math\n    def unique_object(pairs):\n        obj = {}\n        for key, value in pairs:\n            if key in obj: raise ValueError('Duplicate JSON key in inference response')\n            obj[key] = value\n        return obj\n    def reject_constant(_):\n        raise ValueError('Nonstandard JSON constant in inference response')\n    def finite_float(number):\n        value = float(number)\n        if not math.isfinite(value): raise ValueError('Nonfinite JSON number in inference response')\n        return value\n    def strict_json(raw):\n        return json.loads(raw, object_pairs_hook=unique_object,\n                          parse_constant=reject_constant, parse_float=finite_float)\n    try:\n        with urllib.request.build_opener(NoRedirect()).open(req,timeout=150) as r:\n            raw = r.read(2_000_001)\n            if len(raw)>2_000_000: raise ValueError('Inference response too large')\n            obj = strict_json(raw)\n    except urllib.error.HTTPError as e:\n        raise RuntimeError(f'Inference HTTP {e.code}: '+clean(e.read(600).decode(errors='replace')).replace(token,'[REDACTED]')) from None\n    if not isinstance(obj,dict) or ('success' in obj and obj['success'] is not True) or obj.get('error'):\n"), (b"    def unique_object(pairs):\n        obj = {}\n        for key, value in pairs:\n            if key in obj: raise ValueError('Duplicate JSON key in model action')\n            obj[key] = value\n        return obj\n    out = json.loads(content, object_pairs_hook=unique_object)\n", b'    out = strict_json(content)\n'))
 
 @dataclass(frozen=True)
@@ -73,6 +76,9 @@ REGISTRY = MappingProxyType({
     "strict-json-envelope-v1": Recipe(
         "strict-json-envelope-v1", SECOND_DEVELOPMENT, SECOND_HASH, STRICT_HASH,
         STRICT_REPLACEMENTS, "strict-json"),
+    "audit-structural-redaction-v1": Recipe(
+        "audit-structural-redaction-v1", STRICT_DEVELOPMENT, STRICT_HASH, AUDIT_HASH,
+        AUDIT_REPLACEMENTS, "audit-redaction"),
 })
 
 def sha(data):
@@ -209,6 +215,12 @@ for raw, expected in cases:
 '''
 
 def harnesses(recipe):
+    if recipe.probe == "audit-redaction":
+        # Both actual strict-parser source versions must preserve all its guards.
+        inherited = "EXPECT_FULL = True\n" + Path(__file__).with_name(
+            "strict_parser_cli_probe.py").read_text(encoding="utf-8")
+        audit = Path(__file__).with_name("audit_redaction_cli_probe.py").read_text(encoding="utf-8")
+        return (inherited + "\nFIXED = False\n" + audit, inherited + "\nFIXED = True\n" + audit)
     if recipe.probe == "strict-json":
         probe = Path(__file__).with_name("strict_parser_cli_probe.py").read_text(encoding="utf-8")
         return "EXPECT_FULL = False\n" + probe, "EXPECT_FULL = True\n" + probe
@@ -242,7 +254,7 @@ def _exhausted_packet(*, base_commit, main_commit, controller_commit, run_id, ru
         "schema": SCHEMA, "status": "no-candidate", "repository": REPOSITORY,
         "target_ref": TARGET_REF, "base_commit": base_commit, "main_commit": main_commit,
         "controller_commit": controller_commit, "run_id": run_id, "run_attempt": run_attempt,
-        "recipe_id": None, "changed_paths": [], "base_sha256": STRICT_HASH,
+        "recipe_id": None, "changed_paths": [], "base_sha256": AUDIT_HASH,
         "candidate_sha256": None,
         "proof": {"mode": "not-applicable", "reason": "reviewed registry exhausted"},
         "remote_write_authorized": False,
@@ -260,11 +272,16 @@ def _packet(recipe, *, base_commit, main_commit, controller_commit, run_id, run_
         "candidate_sha256": recipe.candidate_sha256,
         "proof": {
             "mode": "isolated-docker-positive-exits",
-            "baseline_valid_controls": 3 if recipe.probe == "strict-json" else 2,
-            "baseline_defects_reproduced": 15 if recipe.probe == "strict-json" else 2,
-            "candidate_valid_controls": 3 if recipe.probe == "strict-json" else 2,
-            "candidate_invalid_rejected": 15 if recipe.probe == "strict-json" else 2,
-            "inherited_invalid_rejected_each": 2 if recipe.probe == "duplicates" else (4 if recipe.probe in ("constants", "strict-json") else 0),
+            "baseline_valid_controls": 7 if recipe.probe == "audit-redaction" else (3 if recipe.probe == "strict-json" else 2),
+            "baseline_defects_reproduced": 10 if recipe.probe == "audit-redaction" else (15 if recipe.probe == "strict-json" else 2),
+            "candidate_valid_controls": 7 if recipe.probe == "audit-redaction" else (3 if recipe.probe == "strict-json" else 2),
+            "candidate_invalid_rejected": 0 if recipe.probe == "audit-redaction" else (15 if recipe.probe == "strict-json" else 2),
+            **({"candidate_audit_defects_resolved": 10,
+                "baseline_invalid_json": 6, "baseline_credential_exposures": 2,
+                "baseline_silent_payload_changes": 2, "candidate_invalid_json": 0,
+                "candidate_credential_exposures": 0, "candidate_silent_payload_changes": 0}
+               if recipe.probe == "audit-redaction" else {}),
+            "inherited_invalid_rejected_each": 19 if recipe.probe == "audit-redaction" else (2 if recipe.probe == "duplicates" else (4 if recipe.probe in ("constants", "strict-json") else 0)),
             "baseline_positive_exit": True, "candidate_positive_exit": True,
             "baseline_harness_sha256": sha(baseline_harness.encode()),
             "candidate_harness_sha256": sha(candidate_harness.encode()),
@@ -279,10 +296,10 @@ def verify(base, *, base_commit, main_commit, controller_commit, run_id,
     """Run both expected-outcome harnesses; only True is accepted."""
     # Only this exact terminal source has no further reviewed recipe.
     # Unknown bytes, explicit unknown recipe, or stale main still fail closed.
-    if recipe_id is None and type(base) is bytes and 0 < len(base) <= MAX_SOURCE and sha(base) == STRICT_HASH:
+    if recipe_id is None and type(base) is bytes and 0 < len(base) <= MAX_SOURCE and sha(base) == AUDIT_HASH:
         _context_common(repository, target_ref, base_commit, main_commit,
                         controller_commit, run_id, run_attempt, changed_paths)
-        if base_commit in (PROTECTED_MAIN, FIRST_DEVELOPMENT, SECOND_DEVELOPMENT):
+        if base_commit in (PROTECTED_MAIN, FIRST_DEVELOPMENT, SECOND_DEVELOPMENT, STRICT_DEVELOPMENT):
             raise ValueError("Terminal source cannot claim an earlier reviewed commit")
         packet = _exhausted_packet(base_commit=base_commit, main_commit=main_commit,
             controller_commit=controller_commit, run_id=run_id, run_attempt=run_attempt)

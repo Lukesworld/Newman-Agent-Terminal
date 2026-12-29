@@ -35,8 +35,11 @@ class PublicationTests(unittest.TestCase):
         strict = g.derive(next_source)
         self.assertEqual(g.sha(strict),g.STRICT_HASH)
         self.assertNotEqual(strict,third)
+        audit = g.derive(strict)
+        self.assertEqual(g.sha(audit),g.AUDIT_HASH)
+        self.assertEqual(g.select_recipe(strict).recipe_id,"audit-structural-redaction-v1")
         with self.assertRaises(ValueError):
-            g.derive(strict)
+            g.derive(audit)
 
     def test_nonunique_or_unreviewed_input_rejected(self):
         for source in (self.first+b"\n", self.first+g.DUP_OLD, b"x"*20001, self.original+b"\n", "text"):
@@ -156,14 +159,69 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.verify(g.derive(base,old.recipe_id),**self.args("d"*40))
 
+    def test_audit_recipe_binds_installed_strict_commit(self):
+        strict = g.derive(g.derive(self.first))
+        with patch.object(g,"test_source",side_effect=[True,True]) as test:
+            receipt=g.verify(strict,**self.args(g.STRICT_DEVELOPMENT))
+            self.assertEqual(receipt["recipe_id"],"audit-structural-redaction-v1")
+            self.assertEqual(receipt["base_sha256"],g.STRICT_HASH)
+            self.assertEqual(receipt["candidate_sha256"],g.AUDIT_HASH)
+            proof=receipt["proof"]
+            self.assertEqual((proof["baseline_valid_controls"],proof["candidate_valid_controls"]),(7,7))
+            self.assertEqual(proof["baseline_defects_reproduced"],10)
+            self.assertEqual(proof["candidate_audit_defects_resolved"],10)
+            self.assertEqual(proof["inherited_invalid_rejected_each"],19)
+            self.assertEqual((proof["baseline_invalid_json"],proof["baseline_credential_exposures"],proof["baseline_silent_payload_changes"]),(6,2,2))
+            self.assertEqual((proof["candidate_invalid_json"],proof["candidate_credential_exposures"],proof["candidate_silent_payload_changes"]),(0,0,0))
+            self.assertEqual(proof["candidate_invalid_rejected"],0)
+            self.assertIn("EXPECT_FULL = True",test.call_args_list[0].args[1])
+            self.assertIn("FIXED = False",test.call_args_list[0].args[1])
+            self.assertIn("FIXED = True",test.call_args_list[1].args[1])
+            self.assertFalse(receipt["remote_write_authorized"])
+            self.assertEqual(test.call_args_list[0].args[0].encode(),strict)
+            self.assertEqual(test.call_args_list[1].args[0].encode(),g.derive(strict))
+        with patch.object(g,"test_source") as test:
+            for stale in (g.PROTECTED_MAIN,g.FIRST_DEVELOPMENT,g.SECOND_DEVELOPMENT,"d"*40):
+                with self.subTest(stale=stale),self.assertRaises(ValueError):
+                    g.verify(strict,**self.args(stale))
+            test.assert_not_called()
+
+    def test_historical_strict_receipt_is_auditable_not_replayable(self):
+        second = g.derive(self.first)
+        strict = g.derive(second)
+        receipt=self.valid_receipt(second,g.SECOND_DEVELOPMENT)
+        common=dict(actual_main=g.PROTECTED_MAIN,expected_controller=self.controller,expected_run_id="12345")
+        self.assertEqual(g.validate_receipt(receipt,second,actual_development=g.SECOND_DEVELOPMENT,**common),strict)
+        with self.assertRaises(ValueError):
+            g.validate_receipt(receipt,second,actual_development=g.STRICT_DEVELOPMENT,**common)
+        with self.assertRaises(ValueError):
+            g.validate_receipt(receipt,strict,actual_development=g.STRICT_DEVELOPMENT,**common)
+
+    def test_audit_receipt_exact_binding_and_no_replay(self):
+        strict=g.derive(g.derive(self.first))
+        audit=g.derive(strict)
+        receipt=self.valid_receipt(strict,g.STRICT_DEVELOPMENT)
+        common=dict(actual_main=g.PROTECTED_MAIN,expected_controller=self.controller,expected_run_id="12345")
+        self.assertEqual(g.validate_receipt(receipt,strict,actual_development=g.STRICT_DEVELOPMENT,**common),audit)
+        with self.assertRaises(ValueError):
+            g.validate_receipt(receipt,audit,actual_development="d"*40,**common)
+        with self.assertRaises(ValueError):
+            g.validate_receipt(receipt,strict,actual_development="d"*40,**common)
+        forged={**receipt,"proof":{**receipt["proof"],"candidate_credential_exposures":1}}
+        forged.pop("receipt_sha256")
+        forged["receipt_sha256"]=g.sha(g.canonical(forged))
+        with self.assertRaises(ValueError):
+            g.validate_receipt(forged,strict,actual_development=g.STRICT_DEVELOPMENT,**common)
+
     def test_known_terminal_is_distinct_no_candidate(self):
-        terminal=g.derive(g.derive(self.first))
+        terminal=g.derive(g.derive(g.derive(self.first)))
         with patch.object(g,"test_source") as test:
             r=g.verify(terminal,**self.args("d"*40))
             self.assertEqual(r["status"],"no-candidate")
             self.assertIsNone(r["recipe_id"])
             self.assertIsNone(r["candidate_sha256"])
             self.assertEqual(r["changed_paths"],[])
+            self.assertEqual(r["base_sha256"],g.AUDIT_HASH)
             self.assertEqual(r["proof"]["mode"],"not-applicable")
             self.assertFalse(r["remote_write_authorized"])
             test.assert_not_called()
@@ -173,6 +231,7 @@ class PublicationTests(unittest.TestCase):
             for base,commit,recipe in (
                 (terminal+b"\n","d"*40,None),
                 (terminal,g.FIRST_DEVELOPMENT,None),
+                (terminal,g.STRICT_DEVELOPMENT,None),
                 (terminal,"d"*40,"reject-duplicate-json-v1"),
             ):
                 with self.subTest(commit=commit,recipe=recipe),self.assertRaises(ValueError):

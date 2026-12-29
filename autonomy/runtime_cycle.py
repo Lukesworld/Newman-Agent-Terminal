@@ -20,7 +20,7 @@ from run import IMAGE, test_source
 from review_contract import _unique, _constant
 
 FIXTURE = Path(__file__).with_name("runtime_fixture.py")
-EXPECTED_RECIPE = "strict-json-envelope-v1"
+EXPECTED_RECIPE = "audit-structural-redaction-v1"
 
 def fixture(base, candidate, scenario, mode, output=None):
     recipe = gate.select_recipe(base, EXPECTED_RECIPE)
@@ -32,7 +32,7 @@ def fixture(base, candidate, scenario, mode, output=None):
     return "CONFIG_DATA = " + repr(config) + "\n" + FIXTURE.read_text(encoding="utf-8")
 
 def exercise_edit(base, candidate, mode):
-    if gate.sha(base) != gate.SECOND_HASH or candidate != gate.derive(base, EXPECTED_RECIPE):
+    if gate.sha(base) != gate.STRICT_HASH or candidate != gate.derive(base, EXPECTED_RECIPE):
         raise ValueError("Only the exact installed baseline and reviewed recipe may be exercised")
     if mode not in ("review", "docker"):
         raise ValueError("Unrecognized fixture mode")
