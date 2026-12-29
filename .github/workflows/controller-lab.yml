@@ -27,6 +27,8 @@ jobs:
         id: policy
         run: |
           python3 -B autonomy/test_selfbuild.py
+          python3 -B autonomy/test_publication_gate.py
+          python3 -B autonomy/test_verify_publication_artifact.py
           python3 -B autonomy/test_direct_review.py
           python3 -B autonomy/test_policy.py
           python3 -B autonomy/run.py --self-test
@@ -48,6 +50,19 @@ jobs:
       - name: Verify reviewed repair in isolated Docker
         id: acceptance_docker
         run: python3 -B autonomy/acceptance_gate.py --docker-proof
+      - name: Verify reusable publication recipe against actual development source
+        id: publication
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          git fetch --no-tags --depth=1 https://github.com/Lukesworld/Newman-Agent-Terminal.git refs/heads/main:refs/nat-proof/main refs/heads/autonomous-development:refs/nat-proof/development
+          BASE_COMMIT=$(git rev-parse refs/nat-proof/development)
+          MAIN_COMMIT=$(git rev-parse refs/nat-proof/main)
+          test "$MAIN_COMMIT" = 5341cc406a6f4bc37ad56a83b056b9040503142b
+          test "$(git ls-tree "$BASE_COMMIT" nat.py | cut -f1 | cut -d' ' -f1)" = 100644
+          git show "$BASE_COMMIT:nat.py" > "$RUNNER_TEMP/nat-publication-base.py"
+          mkdir -p "$RUNNER_TEMP/nat-handoff"
+          python3 -B autonomy/publication_gate.py --verify --base-file "$RUNNER_TEMP/nat-publication-base.py" --base-commit "$BASE_COMMIT" --main-commit "$MAIN_COMMIT" --output "$RUNNER_TEMP/nat-handoff/publication.json"
       - name: Report controller architecture and regression targets
         id: report
         run: |
@@ -87,12 +102,13 @@ jobs:
           ACCEPTANCE_DOCKER_RESULT: ${{ steps.acceptance_docker.outcome }}
           COMPILE_RESULT: ${{ steps.compile.outcome }}
           SMOKE_RESULT: ${{ steps.smoke.outcome }}
+          PUBLICATION_RESULT: ${{ steps.publication.outcome }}
           REPORT_RESULT: ${{ steps.report.outcome }}
           OPERATOR: ${{ inputs.operator || 'push' }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib
-          keys = ("POLICY_RESULT", "ACCEPTANCE_RESULT", "ACCEPTANCE_DOCKER_RESULT", "COMPILE_RESULT", "SMOKE_RESULT", "REPORT_RESULT")
+          import hashlib, json, os, pathlib
+          keys = ("POLICY_RESULT", "ACCEPTANCE_RESULT", "ACCEPTANCE_DOCKER_RESULT", "COMPILE_RESULT", "SMOKE_RESULT", "PUBLICATION_RESULT", "REPORT_RESULT")
           outcomes = {k.lower(): os.environ.get(k, "unknown") for k in keys}
           packet = {
               "schema": "nat-engineering-handoff-v1",
@@ -110,6 +126,11 @@ jobs:
           }
           out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nat-handoff"
           out.mkdir(exist_ok=True)
+          receipt = out / "publication.json"
+          if outcomes["publication_result"] == "success" and receipt.is_file():
+              packet["publication_receipt_sha256"] = hashlib.sha256(receipt.read_bytes()).hexdigest()
+          else:
+              packet["verified"] = False
           (out / "handoff.json").write_text(json.dumps(packet, indent=2) + "\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("\n## Shared engineering handoff\n")
@@ -122,6 +143,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: nat-engineering-handoff-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/nat-handoff/handoff.json
+          path: |
+            ${{ runner.temp }}/nat-handoff/handoff.json
+            ${{ runner.temp }}/nat-handoff/publication.json
           if-no-files-found: error
           retention-days: 3

@@ -40,3 +40,17 @@ The next operator should verify the new Action run and artifact against the engi
 Review of commit 1cc87360dd0ddb6196b121d1a0c5824175f2d85a and passing run 52429072580: strong evidence for one byte-pinned repair and branch-isolation rehearsal. It is not yet evidence of reusable candidate acceptance or an operational autonomous publication loop. The existing selfbuild controller still creates draft PRs and stops when one is pending.
 
 Dot owns the technical approach for its next cycle. Choose the highest-value NAT improvement, challenge this review, change the order of tasks where justified, and propose alternative designs. Prefer measurable application progress over repeated lab refinements. Coordinate via the same Action and its handoff artifact; report the commit, run, evidence, remaining flaws, and recommended next step. No need to seek approval for routine engineering-branch changes. Maintain the existing protected main, credential isolation, independent verification, emergency stop, and spending controls; no production activation or permission expansion. For the fixed-branch publication design, distinguish proof for a reviewed repair from arbitrary generated code, verify branch-scoped authorization and test provenance, and fail closed on stale state. If those prerequisites are not available, explain the blocker and select another useful NAT improvement rather than waiting. ChatGPT and Dot should critique each other's work on evidence, not compete on commit counts.
+
+## Second shared cycle: reusable publication receipts
+
+The live development branch advanced to the first verified repair after the previous
+handoff (`c98f5f6c35aa0638b39ec2744228bc739babe0c6`), while main remained
+`5341cc406a6f4bc37ad56a83b056b9040503142b`. Its NAT blob matches the prior lab
+candidate. The next Action reads actual development bytes without checking out or
+executing its workflows, selects a trusted registered repair, tests it in isolated
+Docker, and publishes `publication.json` beside `handoff.json`. The receipt is bound
+by SHA-256 inside the handoff. See `autonomy/PUBLICATION.md` for the independent
+operator promotion procedure, actual branch verification, and stop conditions.
+
+No autonomous remote writes or live AI calls are enabled by this lab. Reuse the
+registry with reviewed recipes rather than broadening candidate permissions.
