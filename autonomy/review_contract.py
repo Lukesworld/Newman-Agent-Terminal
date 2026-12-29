@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import urllib.error
 import urllib.request
 
 from publisher_preflight import NoRedirect
@@ -283,7 +284,9 @@ def main(argv=None):
         print(json.dumps(result, sort_keys=True))
         return 0
     except (ValueError, KeyError, OSError, TypeError, RecursionError, subprocess.SubprocessError) as exc:
-        print("Reciprocal review rejected:", type(exc).__name__)
+        # Diagnostic is bounded and fixed: no remote response body, token or URL.
+        print("Reciprocal review rejected:", type(exc).__name__,
+              "HTTP status "+str(exc.code) if isinstance(exc, urllib.error.HTTPError) else "")
         return 1
 
 

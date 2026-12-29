@@ -32,7 +32,10 @@ jobs:
           python3 -B autonomy/test_milestone2_selection.py
           python3 -B autonomy/review_contract.py --record autonomy/RECIPROCAL_REVIEW.json --parent "$(git rev-parse HEAD^)"
           mkdir -p "$RUNNER_TEMP/nat-adversarial"
-          python3 -B autonomy/review_contract.py --record autonomy/RECIPROCAL_REVIEW.json --parent "$(git rev-parse HEAD^)" --verify-remote > "$RUNNER_TEMP/nat-adversarial/contract.json"
+          if ! python3 -B autonomy/review_contract.py --record autonomy/RECIPROCAL_REVIEW.json --parent "$(git rev-parse HEAD^)" --verify-remote > "$RUNNER_TEMP/nat-adversarial/contract.json"; then
+            cat "$RUNNER_TEMP/nat-adversarial/contract.json" >&2
+            exit 1
+          fi
           cat "$RUNNER_TEMP/nat-adversarial/contract.json"
           python3 -B autonomy/publisher_preflight.py --self-test
           python3 -B autonomy/test_publisher_rehearsal.py
