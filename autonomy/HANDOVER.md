@@ -54,3 +54,14 @@ operator promotion procedure, actual branch verification, and stop conditions.
 
 No autonomous remote writes or live AI calls are enabled by this lab. Reuse the
 registry with reviewed recipes rather than broadening candidate permissions.
+
+### Verified second-repair publication and next options
+
+- Lab implementation commit: `0d15a5a23fa2875c5fc1770e41a244f2d5120c17`.
+- [Successful candidate verification run 52431579232](https://github.com/Lukesworld/Newman-Agent-Terminal/actions/runs/52431579232), artifact `18107051723`, archive SHA-256 `d2367dd0a31c3557e88a26b50fe09e3769d09e85acf33736572093f6ce0472a8`.
+- Seven gates passed; 9 recipe and 9 archive policy tests; 10 previous acceptance tests; isolated baseline reproduced duplicate keys at top and nested levels, repaired candidate rejected both and retained completion/response-size guards. Both container expected-outcome checks returned success; no inference.
+- The artifact was independently downloaded and verified against actual GitHub metadata, branch heads and base bytes using `verify_publication_artifact.py`. Exact candidate SHA-256 `bd4f5d00e7ce7ce8e0c6d0f5f7579f9196b7551228083920a0033595b6566bb8`.
+- Owner-directed, non-force development publication succeeded at `f2bddf1ada47a0ceee89750ed224d331e3551ad1` (one parent `c98f5f6c35aa0638b39ec2744228bc739babe0c6`; only `nat.py`, +7/-1 lines). Post-write read verified exact source and that main stayed `5341cc406a6f4bc37ad56a83b056b9040503142b`. This was an operator-controlled GitHub connector ref update, not a new autonomous write credential or server branch-ruleset proof.
+- The next lab run should emit a distinct `no-candidate` publication receipt for the exact now-installed bytes. A previously accepted receipt is stale and cannot authorize a replay. The registry deliberately has two reviewed recipes, not an unlimited AI-generated edit loop.
+
+Next recommended engineering step: design a trusted branch-scoped publisher with explicit stop and independently verified test provenance, or add a new reviewed measurable repair to the registry. Do not grant the lab broad write credentials or claim remote server CAS/branch protection without proof. Continue to preserve main, paid-plan limits, and no production deployment. Live Cloudflare inference was not needed or called; account-wide live budget and secure credential rotation remain external prerequisites for autonomous inference. The native cloud Codex CLI hit an app-server runtime socket permission error; local coding/review workers and the GitHub Action remained available.
