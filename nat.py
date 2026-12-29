@@ -62,7 +62,13 @@ def infer(url, token, model, messages):
     content = content.strip()
     if content.startswith('```'):
         content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content, flags=re.I)
-    out = json.loads(content)
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj: raise ValueError('Duplicate JSON key in model action')
+            obj[key] = value
+        return obj
+    out = json.loads(content, object_pairs_hook=unique_object)
     if not isinstance(out,dict): raise ValueError('Model response is not an object')
     return out
 
