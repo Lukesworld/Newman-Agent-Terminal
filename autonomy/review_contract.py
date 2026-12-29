@@ -14,6 +14,7 @@ from publisher_preflight import NoRedirect
 
 SCHEMA = "nat-reciprocal-review-v1"
 RECOVERY_SCHEMA = "nat-reciprocal-recovery-v1"
+REBASELINE_SCHEMA = "nat-reciprocal-rebaseline-v1"
 RECOVERY_PROOF_FIELDS = {"commit", "run_id"}
 MAX_ANCESTORS = 32
 MAX_LIST_ROWS = 100
@@ -30,6 +31,7 @@ TEXT_FIELDS = ("claim_challenged", "falsification_method", "evidence", "priority
                "next_challenge", "limitations")
 FIELDS = {"schema", "parent_commit", "reviewer", "counterpart", "previous_verified", "verdict", *TEXT_FIELDS}
 PROOF_FIELDS = {"commit", "run_id", "artifact_id", "archive_sha256"}
+REBASELINE_PROOF_FIELDS = RECOVERY_PROOF_FIELDS | {"latest_attempt"}
 
 
 def _unique(pairs):
@@ -63,7 +65,7 @@ def validate(raw, parent):
         raise ValueError("Invalid bounded record or parent")
     obj = json.loads(raw.decode("utf-8", "strict"), object_pairs_hook=_unique,
                      parse_constant=_constant)
-    if type(obj) is not dict or set(obj) != FIELDS or obj["schema"] not in (SCHEMA, RECOVERY_SCHEMA):
+    if type(obj) is not dict or set(obj) != FIELDS or obj["schema"] not in (SCHEMA, RECOVERY_SCHEMA, REBASELINE_SCHEMA):
         raise ValueError("Unexpected review schema or fields")
     if obj["parent_commit"] != parent:
         raise ValueError("Stale review parent")
@@ -78,16 +80,22 @@ def validate(raw, parent):
         raise ValueError("Repeated review boilerplate")
     proof = obj["previous_verified"]
     recovery = obj["schema"] == RECOVERY_SCHEMA
-    if (type(proof) is not dict or set(proof) != (RECOVERY_PROOF_FIELDS if recovery else PROOF_FIELDS)
+    rebaseline = obj["schema"] == REBASELINE_SCHEMA
+    expected_fields = RECOVERY_PROOF_FIELDS if recovery else (REBASELINE_PROOF_FIELDS if rebaseline else PROOF_FIELDS)
+    if (type(proof) is not dict or set(proof) != expected_fields
             or not _hex(proof["commit"], 40) or not _id(proof["run_id"])
-            or (not recovery and (not _hex(proof["archive_sha256"], 64) or not _id(proof["artifact_id"])))):
+            or (not recovery and not rebaseline and (not _hex(proof["archive_sha256"], 64) or not _id(proof["artifact_id"])))):
         raise ValueError("Invalid previous verification evidence")
+    if rebaseline and (proof["commit"] != parent or type(proof["latest_attempt"]) is not int
+                       or not 2 <= proof["latest_attempt"] <= 99):
+        raise ValueError("Rebaseline must bind immediate parent and exact failed rerun attempt")
     return obj
 
 
 def get(path):
     """Public exact-repository metadata only; no token or redirect."""
     if (re.fullmatch(r"/actions/(runs|artifacts)/[1-9][0-9]{0,19}", path) is None
+            and re.fullmatch(r"/actions/runs/[1-9][0-9]{0,19}/attempts/1", path) is None
             and re.fullmatch(r"/actions/runs/[1-9][0-9]{0,19}/artifacts\?per_page=100", path) is None
             and re.fullmatch(re.escape(RUN_LIST).replace(r"\{\}", "[0-9a-f]{40}"), path) is None):
         raise ValueError("Unexpected audit path")
@@ -104,7 +112,7 @@ def get(path):
     return json.loads(raw, object_pairs_hook=_unique, parse_constant=_constant)
 
 
-def _run_metadata(row, commit):
+def _run_metadata(row, commit, *, expected_attempt=1):
     """Validate every row, refusing unresolved or rerun histories rather than downgrading."""
     if (type(row) is not dict or type(row.get("id")) is not int or not _id(str(row["id"]))
             or type(row.get("workflow_id")) is not int or row["workflow_id"] != WORKFLOW_ID
@@ -114,7 +122,7 @@ def _run_metadata(row, commit):
             or row["conclusion"] not in TERMINAL_CONCLUSIONS
             or row.get("head_sha") != commit or row.get("head_branch") != BRANCH
             or type(row.get("run_number")) is not int or not _id(str(row["run_number"]))
-            or type(row.get("run_attempt")) is not int or row["run_attempt"] != 1):
+            or type(row.get("run_attempt")) is not int or row["run_attempt"] != expected_attempt):
         raise ValueError("Invalid official workflow run provenance")
     return row
 
@@ -158,6 +166,8 @@ def verify_remote(record):
     These checks bind metadata, not ZIP contents or the reviewer's actual identity.
     Archive download and digest verification remain separate independent steps.
     """
+    if record["schema"] == REBASELINE_SCHEMA:
+        return verify_rebaseline(record)
     proof = record["previous_verified"]
     history = verify_ancestry(record, record["parent_commit"])
     selected = select_latest_run(record, history)
@@ -175,6 +185,48 @@ def verify_remote(record):
     if verify_evidence(record) != evidence:
         raise ValueError("Prior archive state changed during verification")
     return evidence
+
+
+def verify_rebaseline(record):
+    """Explicitly recover ONLY the immediate parent's original successful attempt.
+
+    A later terminal failed rerun is never accepted as authority. No older
+    ancestor is eligible, and no original first-attempt live artifact may
+    exist. Current full read-only verification is mandatory.
+    """
+    proof = record["previous_verified"]
+    parent = record["parent_commit"]
+    verify_ancestry(record, parent)
+    if proof["commit"] != parent:
+        raise ValueError("Rebaseline cannot select an older ancestor")
+    expected_id = int(proof["run_id"])
+    expected_attempt = proof["latest_attempt"]
+    def observe():
+        rows = _complete_list(get(RUN_LIST.format(parent)), "workflow_runs")
+        runs = [_run_metadata(row, parent, expected_attempt=expected_attempt
+                              if type(row) is dict and row.get("id") == expected_id else 1)
+                for row in rows]
+        if not runs or len({r["id"] for r in runs}) != len(runs) or len({r["run_number"] for r in runs}) != len(runs):
+            raise ValueError("Ambiguous or missing immediate-parent run history")
+        latest = max(runs, key=lambda row: row["run_number"])
+        if (latest["id"] != expected_id or latest["run_attempt"] != expected_attempt
+                or latest["conclusion"] != "failure"):
+            raise ValueError("Rebaseline is only for newest terminal failed rerun")
+        detail = _run_metadata(get("/actions/runs/" + proof["run_id"]), parent,
+                               expected_attempt=expected_attempt)
+        if (detail["id"],detail["run_number"],detail["conclusion"]) != (latest["id"],latest["run_number"],"failure"):
+            raise ValueError("Latest failed rerun changed")
+        original = _run_metadata(get("/actions/runs/" + proof["run_id"] + "/attempts/1"), parent)
+        if (original["id"],original["run_number"],original["conclusion"]) != (latest["id"],latest["run_number"],"success"):
+            raise ValueError("Original first attempt not independently successful")
+        # Existing fail-closed recovery check refuses an original live artifact,
+        # labels missing evidence honestly, and requires complete metadata.
+        return verify_recovery(record)
+    evidence = observe()
+    if observe() != evidence:
+        raise ValueError("Rebaseline metadata changed")
+    return {**evidence, "evidence_mode": "rerun-rebaseline-fresh-revalidation-required",
+            "original_attempt": 1, "failed_latest_attempt": expected_attempt}
 
 
 def verify_evidence(record):

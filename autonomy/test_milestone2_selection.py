@@ -57,5 +57,35 @@ class IndependentSelection(unittest.TestCase):
         self.assertIs(evidence["artifact_metadata_verified"],False)
         self.assertIs(evidence["archive_bytes_verified"],False)
 
+class Rebaseline(unittest.TestCase):
+    def setUp(self):
+        self.rec = {"schema":r.REBASELINE_SCHEMA,"parent_commit":PARENT,"previous_verified":{"commit":PARENT,"run_id":"11","latest_attempt":2}}
+        self.latest = run(PARENT,11,5,run_attempt=2,conclusion="failure")
+        self.original = run(PARENT,11,5)
+    def run_check(self, latest=None, original=None, artifacts=None, more=()):
+        latest = self.latest if latest is None else latest
+        original = self.original if original is None else original
+        artifacts = {"total_count":0,"artifacts":[]} if artifacts is None else artifacts
+        rows = {r.RUN_LIST.format(PARENT):listing(latest,*more),"/actions/runs/11":latest,"/actions/runs/11/attempts/1":original,"/actions/runs/11/artifacts?per_page=100":artifacts}
+        with patch.object(r,"verify_ancestry",return_value=[PARENT,OLDER]), patch.object(r,"get",side_effect=rows.__getitem__):
+            return r.verify_remote(self.rec)
+    def test_exact_original_success_rebaseline(self):
+        e=self.run_check()
+        self.assertEqual(e["archive_state"],"missing-not-proven-expired")
+        self.assertIs(e["archive_bytes_verified"],False)
+        self.assertEqual(e["failed_latest_attempt"],2)
+    def test_pending_rerun_rejected(self):
+        with self.assertRaises(ValueError):self.run_check(latest=run(PARENT,11,5,run_attempt=2,status="in_progress",conclusion=None))
+    def test_failed_first_attempt_rejected(self):
+        with self.assertRaises(ValueError):self.run_check(original=run(PARENT,11,5,conclusion="failure"))
+    def test_newer_run_cannot_be_ignored(self):
+        with self.assertRaises(ValueError):self.run_check(more=(run(PARENT,12,6),))
+    def test_live_first_attempt_artifact_blocks_missing_recovery(self):
+        item={"id":21,"name":"nat-engineering-handoff-11-1","expired":False,"workflow_run":{"id":11,"head_sha":PARENT,"head_branch":r.BRANCH}}
+        with self.assertRaises(ValueError):self.run_check(artifacts={"total_count":1,"artifacts":[item]})
+    def test_older_ancestor_forbidden(self):
+        self.rec["previous_verified"]["commit"]=OLDER
+        with self.assertRaises(ValueError):self.run_check()
+
 if __name__ == "__main__":
     unittest.main()

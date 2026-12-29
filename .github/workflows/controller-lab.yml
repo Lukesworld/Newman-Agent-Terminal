@@ -41,6 +41,7 @@ jobs:
           python3 -B autonomy/test_publisher_rehearsal.py
           python3 -B autonomy/test_adversarial_parser_probe.py
           python3 -B autonomy/test_publication_gate.py
+          python3 -B autonomy/test_build_reviewed_candidate.py
           python3 -B autonomy/test_verify_publication_artifact.py
           python3 -B autonomy/test_direct_review.py
           python3 -B autonomy/test_policy.py
@@ -67,7 +68,7 @@ jobs:
         id: publication
         run: |
           set -euo pipefail
-          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_RUN_ATTEMPT" = 1 || { echo "Only first-attempt publication evidence is valid" >&2; exit 1; }
           git fetch --no-tags --depth=1 https://github.com/Lukesworld/Newman-Agent-Terminal.git refs/heads/main:refs/nat-proof/main refs/heads/autonomous-development:refs/nat-proof/development
           BASE_COMMIT=$(git rev-parse refs/nat-proof/development)
           MAIN_COMMIT=$(git rev-parse refs/nat-proof/main)
@@ -76,6 +77,21 @@ jobs:
           git show "$BASE_COMMIT:nat.py" > "$RUNNER_TEMP/nat-publication-base.py"
           mkdir -p "$RUNNER_TEMP/nat-handoff"
           python3 -B autonomy/publication_gate.py --verify --base-file "$RUNNER_TEMP/nat-publication-base.py" --base-commit "$BASE_COMMIT" --main-commit "$MAIN_COMMIT" --output "$RUNNER_TEMP/nat-handoff/publication.json"
+      - name: Materialize verified NAT source and reproducible bytecode
+        id: selfbuild
+        run: |
+          python3 -B autonomy/build_reviewed_candidate.py --base-file "$RUNNER_TEMP/nat-publication-base.py" --receipt "$RUNNER_TEMP/nat-handoff/publication.json" --output-dir "$RUNNER_TEMP/nat-built"
+      - name: Publish exact build outputs
+        if: ${{ steps.selfbuild.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nat-reviewed-self-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/nat-built/nat.py
+            ${{ runner.temp }}/nat-built/nat.pyc
+            ${{ runner.temp }}/nat-built/build.json
+          if-no-files-found: error
+          retention-days: 3
       - name: Independently falsify parser and server publication claims
         id: adversarial
         run: |
@@ -106,6 +122,7 @@ jobs:
               "peer_runtime_sha256": hashlib.sha256((out / "peer-runtime.json").read_bytes()).hexdigest(),
               "recovery_sha256": hashlib.sha256((out / "recovery.json").read_bytes()).hexdigest(),
               "work_order_sha256": hashlib.sha256((out / "work-order.json").read_bytes()).hexdigest(),
+              "selfbuild_manifest_sha256": hashlib.sha256((out.parent / "nat-built" / "build.json").read_bytes()).hexdigest(),
               "runtime_cycle_sha256": hashlib.sha256((out / "runtime-cycle.json").read_bytes()).hexdigest(),
               "publisher_race_evidence_sha256": hashlib.sha256((out / "publisher-races.txt").read_bytes()).hexdigest(),
               "reciprocal_review_sha256": hashlib.sha256((out / "reciprocal-review.json").read_bytes()).hexdigest(),
@@ -187,6 +204,7 @@ jobs:
           PUBLICATION_RESULT: ${{ steps.publication.outcome }}
           REPORT_RESULT: ${{ steps.report.outcome }}
           ADVERSARIAL_RESULT: ${{ steps.adversarial.outcome }}
+          SELFBUILD_RESULT: ${{ steps.selfbuild.outcome }}
           OPERATOR: ${{ inputs.operator || 'push' }}
         run: |
           python3 - <<'PY'
@@ -203,7 +221,7 @@ jobs:
               "operator_label": os.environ.get("OPERATOR", "push"),
               "run_url": f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
               "outcomes": outcomes,
-              "verified": all(v == "success" for v in outcomes.values()) and os.environ.get("ADVERSARIAL_RESULT") == "success",
+              "verified": all(v == "success" for v in outcomes.values()) and os.environ.get("ADVERSARIAL_RESULT") == "success" and os.environ.get("SELFBUILD_RESULT") == "success",
               "next_operator": "Read this packet, inspect the referenced commit and tests, then choose one bounded engineering task. Confirm current branch head before committing.",
               "policy": "Remote read-only verification; disposable local Git rehearsal only; zero inference calls, no credentials, paid upgrades, remote branch writes, production deployment, or autonomous execution authorization conveyed by this packet."
           }
