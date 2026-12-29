@@ -31,6 +31,11 @@ jobs:
           python3 -B autonomy/test_policy.py
           python3 -B autonomy/run.py --self-test
           node --test autonomy/edge.test.mjs
+      - name: Verify fixed-branch acceptance in disposable local Git
+        id: acceptance
+        run: |
+          python3 -B autonomy/test_acceptance_gate.py
+          python3 -B autonomy/acceptance_gate.py --rehearse
       - name: Compile source without executing it
         id: compile
         run: |
@@ -40,6 +45,9 @@ jobs:
         run: |
           docker --host=unix:///var/run/docker.sock pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
           python3 -B autonomy/run.py
+      - name: Verify reviewed repair in isolated Docker
+        id: acceptance_docker
+        run: python3 -B autonomy/acceptance_gate.py --docker-proof
       - name: Report controller architecture and regression targets
         id: report
         run: |
@@ -64,8 +72,8 @@ jobs:
               f'- Pending PR gate detected: {bool(pending)}',
               f'- Agent inference completion check detected: {checks_completion}',
               f'- Controller functions: {len(functions)}',
-              '- No inference calls, secret injection, branch writes or deployments by this lab.',
-              '- Next acceptance test: reject truncated inference responses and prove branch publication cannot modify main.',
+              '- No inference calls, secret injection, remote branch writes or deployments by this lab.',
+              '- Inert fixed-branch acceptance proof runs separately, with exact reviewed bytes and disposable local Git lease rehearsal; no remote publication is authorized.',
           ]
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
               f.write('\n'.join(rows) + '\n')
@@ -75,6 +83,8 @@ jobs:
         if: ${{ always() }}
         env:
           POLICY_RESULT: ${{ steps.policy.outcome }}
+          ACCEPTANCE_RESULT: ${{ steps.acceptance.outcome }}
+          ACCEPTANCE_DOCKER_RESULT: ${{ steps.acceptance_docker.outcome }}
           COMPILE_RESULT: ${{ steps.compile.outcome }}
           SMOKE_RESULT: ${{ steps.smoke.outcome }}
           REPORT_RESULT: ${{ steps.report.outcome }}
@@ -82,7 +92,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, pathlib
-          keys = ("POLICY_RESULT", "COMPILE_RESULT", "SMOKE_RESULT", "REPORT_RESULT")
+          keys = ("POLICY_RESULT", "ACCEPTANCE_RESULT", "ACCEPTANCE_DOCKER_RESULT", "COMPILE_RESULT", "SMOKE_RESULT", "REPORT_RESULT")
           outcomes = {k.lower(): os.environ.get(k, "unknown") for k in keys}
           packet = {
               "schema": "nat-engineering-handoff-v1",
@@ -96,7 +106,7 @@ jobs:
               "outcomes": outcomes,
               "verified": all(v == "success" for v in outcomes.values()),
               "next_operator": "Read this packet, inspect the referenced commit and tests, then choose one bounded engineering task. Confirm current branch head before committing.",
-              "policy": "Read-only verification; no credentials, paid upgrades, production deployment, or autonomous execution authorization conveyed by this packet."
+              "policy": "Remote read-only verification; disposable local Git rehearsal only; zero inference calls, no credentials, paid upgrades, remote branch writes, production deployment, or autonomous execution authorization conveyed by this packet."
           }
           out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nat-handoff"
           out.mkdir(exist_ok=True)

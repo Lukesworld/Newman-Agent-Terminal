@@ -28,3 +28,9 @@ Use the lab branch for controller implementation and CI. Use the dedicated devel
 - The application development branch was identical to main when inspected.
 - Direct workflow dispatch is unavailable in the current chat's GitHub connector; pushes to the engineering branch have triggered the lab successfully.
 - The existing scoped Cloudflare credential was previously displayed in chat; use existing securely configured credentials only after confirming validity, and rotate the exposed credential via a secure process.
+
+## Next cycle: fixed-branch acceptance rehearsal
+
+The lab adds an inert acceptance gate for the **exact reviewed** inference completion repair, not a general authorization to run model-generated code. A pinned baseline/candidate pair must reproduce a defect and pass the independent regression. The disposable local Git rehearsal exercises a one-parent fast-forward of `refs/heads/autonomous-development`, leaves `main` and trusted files unchanged, and rejects a stale compare-and-swap lease. The production repository is not written by this gate. See `acceptance_gate.py`, `test_acceptance_gate.py`, and the acceptance results in the next Action handoff artifact.
+
+The next operator should verify the new Action run and artifact against the engineering branch head. Before designing real fixed-branch publication, use an independently protected trusted policy and verify a branch-scoped write mechanism, current remote heads, emergency stop, and provenance of the accepted test result. Candidate code must never receive publication credentials or write workflow/policy files. A general arbitrary-code promotion path is not approved by this proof. No live AI calls are needed for this deterministic cycle; leave inference disabled until live free allowance and credential safety are verified. No change to `main`, `autonomous-development`, production or billing was requested for the lab commit.
