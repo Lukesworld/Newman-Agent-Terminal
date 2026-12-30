@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """NAT: bounded AI tool loop for a dedicated workspace. No third-party Python packages."""
-import argparse, datetime, getpass, json, os, pathlib, re, selectors, shlex, shutil, signal, subprocess, sys, time, urllib.request, urllib.error, uuid
+import argparse, datetime, getpass, json, math, os, pathlib, re, selectors, shlex, shutil, signal, subprocess, sys, time, urllib.request, urllib.error, uuid
 
 CONFIG = pathlib.Path.home() / '.config/nat/config.json'
 MODEL = '@cf/openai/gpt-oss-20b'
@@ -14,6 +14,71 @@ Never claim tests passed unless observed. Commands run in the workspace. No netw
 
 def clean(s):
     return ''.join(c for c in str(s) if c in '\n\t' or (c.isprintable() and c not in '\x1b'))
+
+def audit_json(record, token=""):
+    """Serialize audit data without lossy sanitization or redaction collisions."""
+    marker = "[REDACTED]" if token not in "[REDACTED]" else ""
+
+    def redact_text(value):
+        if not token:
+            return value
+        result = value.replace(token, marker)
+        return marker if token in result else result
+
+    def audit_data(value):
+        root = [None]
+        pending = [(root, 0, value)]
+        while pending:
+            parent, key, item = pending.pop()
+            if isinstance(item, str):
+                parent[key] = redact_text(item)
+            elif isinstance(item, list):
+                result = [None] * len(item)
+                parent[key] = result
+                pending.extend((result, i, value) for i, value in enumerate(item))
+            elif isinstance(item, dict):
+                reserved = {name for name in item if token not in name}
+                result = {}
+                parent[key] = result
+                counter = 0
+                for name, value in item.items():
+                    label = redact_text(name)
+                    if label in result or (label in reserved and label != name):
+                        while True:
+                            counter += 1
+                            label = marker + "#" + str(counter)
+                            if token in label:
+                                label = marker + "~" + str(counter)
+                            if token not in label and label not in reserved and label not in result:
+                                break
+                    result[label] = None
+                    pending.append((result, label, value))
+            else:
+                parent[key] = item
+        return root[0]
+
+    return json.dumps(audit_data(record), ensure_ascii=True,
+                      separators=(",", ":"), allow_nan=False)
+
+def finish_blocker(summary, history):
+    """Reject finish claims that lack a bounded summary or observed clean work."""
+    if type(summary) is not str or not summary.strip() or len(summary.encode("utf-8")) > 2000:
+        return "Finish requires a non-empty bounded text summary"
+    if any(not c.isprintable() and c not in "\n\t" for c in summary):
+        return "Finish summary contains control characters"
+    if not history:
+        return "No observed action supports completion"
+    for item in history:
+        if type(item) is not dict or type(item.get("result")) is not dict:
+            return "Malformed action history"
+        result = item["result"]
+        if "denied" in result or "error" in result:
+            return "An action was denied or failed; completion cannot be claimed"
+        if result.get("timeout") is True:
+            return "A command did not complete successfully"
+        if "exit_code" in result and (type(result["exit_code"]) is not int or result["exit_code"] != 0):
+            return "A command did not complete successfully"
+    return None
 
 def cfg():
     d = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
@@ -40,14 +105,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def infer(url, token, model, messages):
     data = json.dumps({'model':model,'messages':messages,'max_tokens':4096,'stream':False}).encode()
     req = urllib.request.Request(url,data=data,headers={"User-Agent":"Newman-Agent-Terminal/0.1",'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj: raise ValueError('Duplicate JSON key in inference response')
+            obj[key] = value
+        return obj
+    def reject_constant(_):
+        raise ValueError('Nonstandard JSON constant in inference response')
+    def finite_float(number):
+        value = float(number)
+        if not math.isfinite(value): raise ValueError('Nonfinite JSON number in inference response')
+        return value
+    def strict_json(raw):
+        return json.loads(raw, object_pairs_hook=unique_object,
+                          parse_constant=reject_constant, parse_float=finite_float)
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=150) as r:
             raw = r.read(2_000_001)
             if len(raw)>2_000_000: raise ValueError('Inference response too large')
-            obj = json.loads(raw)
+            obj = strict_json(raw)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f'Inference HTTP {e.code}: '+clean(e.read(600).decode(errors='replace')).replace(token,'[REDACTED]')) from None
-    if not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):
+    if not isinstance(obj,dict) or ('success' in obj and obj['success'] is not True) or obj.get('error'):
         raise ValueError('Provider rejected inference')
     obj = obj.get('result',obj)
     if not isinstance(obj,dict): raise ValueError('Invalid inference envelope')
@@ -62,7 +142,7 @@ def infer(url, token, model, messages):
     content = content.strip()
     if content.startswith('```'):
         content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content, flags=re.I)
-    out = json.loads(content)
+    out = strict_json(content)
     if not isinstance(out,dict): raise ValueError('Model response is not an object')
     return out
 
@@ -134,7 +214,7 @@ def main():
     log=logdir/(datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6]+'.jsonl')
     def redact(s): return clean(s).replace(token,'[REDACTED]')
     def emit(kind, payload):
-        line=redact(json.dumps({'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'event':kind,'data':payload},ensure_ascii=False))
+        line=audit_json({'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'event':kind,'data':payload}, token)
         fd=os.open(log,os.O_APPEND|os.O_CREAT|os.O_WRONLY,0o600)
         with os.fdopen(fd,'a') as f: f.write(line+'\n')
     print(f'NAT | {model} | {a.mode} | {root}\nAudit: {log}',flush=True); emit('start',{'objective':a.objective,'mode':a.mode})
@@ -151,7 +231,14 @@ def main():
         except (RuntimeError,OSError) as e: print(redact(e),flush=True); emit('inference_error',str(e)); return 2
         kind=action.get('action'); summary=action.get('summary',''); print(f'[{kind}] {redact(summary)}',flush=True); emit('action',action)
         try:
-            if kind=='finish': emit('finish',summary); print('Agent reported completion; inspect files and tests.',flush=True); return 0
+            if kind=='finish':
+                blocked=finish_blocker(summary,history)
+                if blocked:
+                    emit('finish_denied',{'reason':blocked})
+                    print('Finish rejected:',blocked,flush=True)
+                    history.append({'action':{'action':'finish'},'result':{'denied':blocked}})
+                    continue
+                emit('finish',summary); print('Agent reported completion; inspect files and tests.',flush=True); return 0
             if kind=='exec':
                 print('$ '+redact(action.get('command','')),flush=True); result=run_cmd(action.get('command'),root,a.mode,a.image,redact)
             elif kind=='list':
