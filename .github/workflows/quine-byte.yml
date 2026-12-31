@@ -1,0 +1,123 @@
+name: QUINE_BYTE living engine verification
+
+on:
+  push:
+    branches:
+      - quine-byte/living-engine-ci
+    paths:
+      - "QUINE-BYTE/**"
+      - ".github/workflows/quine-byte.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quine-byte-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  independent-workers:
+    name: "${{ matrix.worker }} / ${{ matrix.runtime }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        worker: [alpha, beta]
+        runtime: [python, node]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        if: matrix.runtime == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node
+        if: matrix.runtime == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Python reference tests
+        if: matrix.runtime == 'python'
+        run: python -m unittest discover -s QUINE-BYTE/tests -p 'test_*.py' -v
+      - name: Python worker stress
+        if: matrix.runtime == 'python'
+        run: |
+          PYTHONPATH=QUINE-BYTE/engine python - <<'PY'
+          import reference
+          e = reference.Engine()
+          for _ in range(25000):
+              e.step()
+          assert e.generation == 25000
+          assert len(e.history) == e.spec["history_limit"]
+          print("worker stress PASS", e.generation, e.state)
+          PY
+      - name: JavaScript engine tests
+        if: matrix.runtime == 'node'
+        run: node QUINE-BYTE/tests/test_engine.js
+      - name: JavaScript worker stress
+        if: matrix.runtime == 'node'
+        run: |
+          node - <<'JS'
+          const {Engine}=require('./QUINE-BYTE/engine/engine');
+          const e=new Engine();
+          for(let i=0;i<25000;i++) e.step();
+          if(e.generation!==25000 || e.history.length!==e.spec.history_limit) process.exit(1);
+          process.stdout.write('worker stress PASS '+e.generation+' '+e.state+'\n');
+          JS
+
+  cross-runtime-reconstruction:
+    needs: independent-workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cross-runtime trajectory and reconstruction
+        run: python QUINE-BYTE/scripts/crosscheck.py
+      - name: Re-run complete test suites
+        run: |
+          python -m unittest discover -s QUINE-BYTE/tests -p 'test_*.py' -v
+          node QUINE-BYTE/tests/test_engine.js
+
+  deterministic-build:
+    needs: cross-runtime-reconstruction
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build deterministic source manifest
+        run: |
+          mkdir -p dist/quine-byte
+          cp -R QUINE-BYTE/spec QUINE-BYTE/engine QUINE-BYTE/tests QUINE-BYTE/scripts dist/quine-byte/
+          find dist/quine-byte -type f -print0 | sort -z | xargs -0 sha256sum > dist/quine-byte/SHA256SUMS
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root=Path("dist/quine-byte")
+          manifest=(root/"SHA256SUMS").read_text()
+          summary={
+            "engine":"QUINE_BYTE",
+            "schema":"quine-byte/build-manifest-1",
+            "files":sum(1 for line in manifest.splitlines() if line.strip()),
+            "sha256_of_manifest":hashlib.sha256(manifest.encode()).hexdigest()
+          }
+          (root/"build-manifest.json").write_text(json.dumps(summary,sort_keys=True,indent=2)+"\n")
+          print(json.dumps(summary,indent=2))
+          PY
+      - name: Verify packaged source tests
+        run: |
+          PYTHONPATH=dist/quine-byte/engine python -m unittest discover -s dist/quine-byte/tests -p 'test_*.py' -v
+          node dist/quine-byte/tests/test_engine.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quine-byte-verified-build
+          path: dist/quine-byte/
+          retention-days: 90
