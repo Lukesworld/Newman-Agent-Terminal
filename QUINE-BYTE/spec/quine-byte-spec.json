@@ -1,0 +1,13 @@
+{
+  "schema": "quine-byte/1",
+  "engine": "QUINE_BYTE",
+  "state_bits": 8,
+  "seed": 86,
+  "mask": 169,
+  "lfsr_taps": [7, 5, 4, 3],
+  "seed_polynomial": 29,
+  "mask_polynomial": 167,
+  "history_limit": 64,
+  "max_reconstruction_generation": 1000000,
+  "braille_base": 10240
+}
