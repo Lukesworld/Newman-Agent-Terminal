@@ -1,0 +1,18 @@
+"use strict";
+const assert=require("assert");
+const q=require("../engine/engine");
+for(let i=0;i<256;i++) assert.strictEqual(q.brailleDecode(q.brailleEncode(i)),i);
+const a=new q.Engine(), b=new q.Engine();
+for(let i=0;i<10000;i++) assert.strictEqual(a.step(),b.step());
+assert.deepStrictEqual(a.checkpoint(),b.checkpoint());
+const original=new q.Engine();
+for(let i=0;i<4096;i++) original.step();
+const restored=q.Engine.fromCheckpoint(original.checkpoint());
+for(let i=0;i<2048;i++) assert.strictEqual(original.step(),restored.step());
+assert.strictEqual(original.history.length,original.spec.history_limit);
+assert.throws(()=>q.transition(256));
+assert.throws(()=>q.brailleEncode(-1));
+assert.throws(()=>q.reconstruct({schema:"bad"}));
+const bad={...original.checkpoint(),spec_sha256:"0".repeat(64)};
+assert.throws(()=>q.reconstruct(bad));
+process.stdout.write("PASS: JavaScript engine, 10k deterministic transitions, reconstruction, 2k continuation, Braille codec, bounds and tamper checks\n");
