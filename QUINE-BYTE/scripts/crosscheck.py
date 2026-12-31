@@ -17,7 +17,7 @@ const targets=new Set([1,2,7,31,127,255,256,1024,4096,10000]);
 for(let i=1;i<=10000;i++){e.step();if(targets.has(i))out[i]=e.state;}
 process.stdout.write(JSON.stringify(out));
 """
-result=subprocess.check_output(["node","-e",js],cwd=ROOT.parent.parent,text=True)
+result=subprocess.check_output(["node","-e",js],cwd=ROOT.parent,text=True)
 js_states={int(k):v for k,v in json.loads(result).items()}
 if states != js_states:
     raise SystemExit(f"cross-runtime mismatch: python={states}, javascript={js_states}")
